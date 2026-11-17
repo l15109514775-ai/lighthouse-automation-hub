@@ -21,7 +21,7 @@ replaceOnce(' }else if(u.href===manager){', `
    if(variant==='wrong_source')html=html.replace('value="'+spec.source_url+'"','value="https://www.youtube.com/watch?v=other123456"');
    if(variant==='missing_cover')html=html.replace('background-image:linear-gradient(white,white)','background-image:none').replace('></div></div><div class="cover-editor"','>添加封面</div></div><div class="cover-editor"');
    if(variant==='challenge')html+='<div class="geetest_panel" style="width:200px;height:100px">请完成验证</div>';
-  }else if(!['lost_receipt','fresh_context','changed_intent','existing_submit'].includes(variant)){
+  }else if(!['toast_integration','lost_receipt','fresh_context','changed_intent','existing_submit'].includes(variant)){
    html=html.replace("ownedSave();document.querySelector(\\'#toast\\').textContent=\\'已存入草稿箱\\'", "ownedSave();location.href=\\'"+manager+"\\'");
   }
  }else if(u.href===manager){`);
@@ -34,7 +34,7 @@ replaceOnce(" }else if(u.origin==='https://www.bilibili.com'", `
   }
  }else if(u.origin==='https://www.bilibili.com'`);
 const start=source.indexOf('\ntry{\n if(scenario===');assert.ok(start>0);
-if(variant!=='python_integration')source=source.slice(0,start)+`
+if(!['python_integration','toast_integration'].includes(variant))source=source.slice(0,start)+`
 try{
  await driver.perform('upload');assert.equal(selections,1);
  const intents=path.join(root,'media',spec.job_id,'replay-native-intents');

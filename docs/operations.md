@@ -104,3 +104,7 @@ docker compose restart video-worker
 | 备份失败 | `journalctl -u lighthouse-cloudbase-backup.service`、COS 权限、网络 |
 | 网站打不开 | CloudBase 控制台环境状态、静态托管域名、CSP 的 gateway 域名 |
 | 机器人不回复 | `subtitle_bridge.json` 的 `platform_id`、gateway 地址、QQ 机器人权限 |
+
+### 回放投稿排查
+
+先看该分 P 本次 attempt 的 `last-error.json`、草稿导航记录和一次性提交意图，再对齐投稿容器日志与宿主机内核事件。失败记录包含阶段、异常类型、可安全保留的报错片段和消息摘要。若怀疑浏览器资源不足，读取容器的 `pids.events`、`pids.max` 与 `memory.events`。禁止在生产投稿容器内另起诊断 Chrome；浏览器复现使用独立测试容器和模拟数据。只有正确草稿通过核对后，分 P 才进入 120 秒提交窗口。窗口内页面身份变化时停止，保留原任务核对。

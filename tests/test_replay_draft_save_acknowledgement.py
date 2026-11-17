@@ -37,12 +37,13 @@ def test_preparation_wait_does_not_extend_submission_authority():
 
 
 @pytest.mark.timeout(120)
-def test_saved_draft_readback_passes_real_sqlite_qa_and_single_submit(publisher, monkeypatch):
+@pytest.mark.parametrize('variant', ['python_integration','toast_integration'])
+def test_saved_draft_readback_passes_real_sqlite_qa_and_single_submit(publisher, monkeypatch, variant):
     original = subprocess.Popen
     fixture = Path(__file__).with_name('replay_draft_save_acknowledgement_fixture.mjs')
     def owned_start(arguments, **kwargs):
         if isinstance(arguments, list) and len(arguments)>1 and Path(arguments[1]).name=='replay_part_native_v5_fixture.mjs':
-            arguments = [arguments[0], str(fixture), *arguments[2:], 'python_integration']
+            arguments = [arguments[0], str(fixture), *arguments[2:], variant]
         return original(arguments, **kwargs)
     monkeypatch.setattr(subprocess, 'Popen', owned_start)
     run_integration(publisher)

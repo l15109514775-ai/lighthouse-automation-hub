@@ -17,6 +17,16 @@ const SHA=/^[a-f0-9]{64}$/,BV=/^BV[A-Za-z0-9]{10}$/;
 const ORIGIN='https://member.bilibili.com',EDITOR='/platform/upload/video/frame';
 const CHANNELS=new Set(['UCaaaaaaaaaaaaaaaaaaaaaa','UCbbbbbbbbbbbbbbbbbbbbbb']);
 const FILTER='[0:v]format=rgb24,split=2[bg0][fg];[bg0]scale=1280:960:force_original_aspect_ratio=increase:flags=lanczos,crop=1280:960,gblur=sigma=35:steps=3[bg];[bg][fg]overlay=0:120:format=rgb,format=rgb24[out]';
+// Only retain recognized fragments. Browser logs can include cookies, URLs and form contents.
+export function safeBrowserError(error){
+ const message=String(error?.message||'');
+ const fragments=message.match(/Timeout [0-9]{1,8}ms exceeded|Target page, context or browser has been closed|Page crashed|net::ERR_[A-Z_]+|Resource temporarily unavailable|No space left on device|Execution context was destroyed/gi)||[];
+ const operation=/^([a-zA-Z]+\.[a-zA-Z]+):/.exec(message)?.[1];
+ const internal=/^(?:REPLAY_|BILIBILI_|TARGET_ACCOUNT_)[A-Z0-9_]{1,100}$/.test(message);
+ return {type:['Error','TypeError','TimeoutError','TargetClosedError','RangeError'].includes(error?.name)?error.name:'Error',
+  operation:operation&&/^(page|locator|browserContext|frame)\.[a-zA-Z]{1,32}$/.test(operation)?operation:null,
+  message:internal?message:fragments.slice(0,3).join('; ')||'[redacted]',message_sha256:createHash('sha256').update(message).digest('hex')};
+}
 function fail(code){throw Object.assign(new Error(code),{code});}
 // innerText collapses repeated ASCII spaces in the sidebar's rendered label.
 // Keep file identity and the editable title checks exact elsewhere.
@@ -74,6 +84,10 @@ export async function createReplayNativeDriver({page,context,spec,root,uploadTim
  const binding={job_id:spec.job_id,attempt_id:spec.attempt_id,site_uid:spec.target_site_uid,source_id:spec.source_id,source_url:spec.source_url,
   artifact_sha256:spec.artifact_sha256,file_bytes:spec.file_bytes,metadata_sha256:spec.metadata_sha256,binding_sha256:spec.binding_sha256,
   ...(route.standalone?{parent_job_id:spec.parent_job_id,part_index:spec.part_index,part_count:spec.part_count,part_idempotency_key:spec.part_idempotency_key,whole_plan_sha256:spec.whole_plan_sha256,parts_manifest_sha256:spec.parts_manifest_sha256,policy_sha256:spec.policy_sha256}:{})};
+  let confirmedDraftId=null,stage='idle';
+  function assertSameDraft(){
+   if(!confirmedDraftId||replayDraftLink(page.url())?.draft_id!==confirmedDraftId)fail('REPLAY_BROWSER_DRAFT_IDENTITY_CHANGED');
+  }
   let busy=false,expectedImageChooser=false,unexpectedChooser=false,uploadReference=null,videoSelectionAttempted=false;
   let observingSubmittedPage=false,submitClickState='not_issued',submittedPageProtectionObserved=false;
  // A video chooser is permitted only in the one reserved upload operation.
@@ -417,6 +431,7 @@ export async function createReplayNativeDriver({page,context,spec,root,uploadTim
   // Preserve the strict preparation schema consumed by existing Python QA.
   const receipt={...snapshot,version:route.prepare,private_draft_saved:true};
   await write('native-preparation.json',receipt);
+  if(route.standalone)confirmedDraftId=replayDraftLink(actual.href)?.draft_id;
   return {state:'prepared',native_preparation:receipt,recovered_without_modification:true};
  }
  async function prepare(){
@@ -439,9 +454,11 @@ export async function createReplayNativeDriver({page,context,spec,root,uploadTim
    return {state:'prepared',native_preparation:refreshed,recovered_without_modification:!metadataRepairedOnReopen,
     metadata_repaired_on_reopen:metadataRepairedOnReopen};
   }catch(e){if(e.code!=='ENOENT')throw e;}
+  stage='metadata_fill';
   const filled=await fillObservedMetadata({page,spec:{...spec,recovery_id:spec.attempt_id},output,control_action:'fill_metadata',helpers});
   if(filled.text_metadata_verified!==true)fail('REPLAY_BROWSER_METADATA_PREPARATION_FAILED');
   const native=await metadataReadback();
+  stage='cover_editor';
   const cover=await unique(page.locator('.cover-main .cover-module-main:visible'));await verify();await cover.click();
   const coverEditor=page.locator('.cover-editor:visible');await coverEditor.waitFor({state:'visible',timeout:10000});
   const panel=await unique(coverEditor.locator('.cover-upload.cover-editor-panel-select-item:visible'));
@@ -453,14 +470,18 @@ export async function createReplayNativeDriver({page,context,spec,root,uploadTim
   if(!await imageChooser.element().evaluate(e=>{const a=(e.accept||'').toLowerCase();return e.type==='file'&&(/image\//.test(a)||/\.(png|jpg|jpeg)/.test(a))&&!/video\/|\.mp4|\.txt/.test(a);}))fail('REPLAY_BROWSER_COVER_CHOOSER_INVALID');
   if(route.standalone)await guard();await imageChooser.setFiles(spec.cover.file,{timeout:10000});
   const complete=coverEditor.locator('.cover-editor-button .button:visible').filter({hasText:/^\s*完成\s*$/});await unique(complete);
+  stage='cover_apply';
   await page.waitForTimeout(500);await verify();await reserve('cover-completion',{cover_sha256:spec.cover.sha256});if(route.standalone)await guard();await complete.click({timeout:5000});
+  stage='cover_sync';
   await finishCoverOrExactSync(coverEditor);
   if(await cover.getByText('添加封面',{exact:true}).count()||!await cover.evaluate(e=>Boolean(e.querySelector('img,canvas')||[e,...e.querySelectorAll('*')].some(n=>getComputedStyle(n).backgroundImage!=='none'))))fail('REPLAY_BROWSER_COVER_APPLY_UNKNOWN');
   await verify();await metadataReadback();await checkedCover();
+  stage='preparation_snapshot';
   const preparedSnapshot=await snapshotPreparation(native);
   const {pre_submit_screenshot,native_observation_file,...observation}=preparedSnapshot;
   const draft=await unique(page.locator('span.submit-draft:visible').filter({hasText:/^\s*存草稿\s*$/}));
   if(await page.getByText('已存入草稿箱',{exact:true}).filter({visible:true}).count())fail('REPLAY_BROWSER_STALE_DRAFT_TOAST');
+  stage='draft_save';
   await verify();await reserve('private-draft-save',{cover_sha256:spec.cover.sha256});if(route.standalone)await guard();await draft.click({timeout:5000});
   const saved=page.getByText('已存入草稿箱',{exact:true}).filter({visible:true});
   const end=Date.now()+15000;let acknowledged=false;
@@ -474,6 +495,27 @@ export async function createReplayNativeDriver({page,context,spec,root,uploadTim
   if(!acknowledged)fail('REPLAY_BROWSER_DRAFT_SAVE_NOT_CONFIRMED');
   const receipt={...observation,version:route.prepare,pre_submit_screenshot,native_observation_file,private_draft_saved:true};
   await write('native-preparation.json',receipt);return {state:'prepared',native_preparation:receipt};
+ }
+ async function prepareForReservation(){
+  confirmedDraftId=null;
+  const result=await prepare();
+  if(!route.standalone)return result;
+  stage='saved_draft_lookup';
+  await rejectExistingIntent('public-submit');
+  if(!confirmedDraftId){
+   const navigation=await navigateSavedDraft({page,spec:{...spec,recovery_id:spec.attempt_id,require_saved_draft:true},output,control_action:'lookup',helpers});
+   if(navigation.state!=='saved_draft_editor_opened')fail('REPLAY_BROWSER_DRAFT_LOOKUP_REQUIRED');
+   confirmedDraftId=replayDraftLink(page.url())?.draft_id;
+  }
+  stage='saved_draft_identity';
+  assertSameDraft();
+  await metadataTitleDescription();
+  const source=await (await unique(page.locator('input[placeholder^="转载视频请注明来源"]:visible'))).inputValue();
+  if(source&&source!==spec.source_url)fail('REPLAY_BROWSER_DRAFT_IDENTITY_CHANGED');
+  await ensureMetadataReadback();
+  await checkedUploadedFingerprint(result.native_preparation.upload_reference_sha256);
+  await guard();assertSameDraft();
+  return result;
  }
  async function snapshotPreparation(native){
   const screenshot=path.join(output,'pre-submit.png');await page.screenshot({path:screenshot,fullPage:true,timeout:20000});
@@ -585,16 +627,18 @@ export async function createReplayNativeDriver({page,context,spec,root,uploadTim
   if(!reservation||reservation.version!==route.reservation||reservation.job_id!==spec.job_id||reservation.attempt_id!==spec.attempt_id||reservation.binding_sha256!==spec.binding_sha256||reservation.metadata_sha256!==spec.metadata_sha256||reservation.can_click_submit!==true||reservation.state!=='dispatching'||!SHA.test(reservation.idempotency_key||'')||!SHA.test(reservation.machine_evidence_sha256||'')||!Number.isFinite(reservation.expires_at)||Date.now()/1000>reservation.expires_at||reservation.expires_at>Date.now()/1000+900)fail('REPLAY_BROWSER_RESERVATION_REQUIRED');
   const prepared=await readJSON(path.join(output,'native-preparation.json'));if(prepared.binding_sha256!==spec.binding_sha256||prepared.cover_sha256!==spec.cover.sha256||prepared.private_draft_saved!==true)fail('REPLAY_BROWSER_PREPARATION_REQUIRED');
   if(route.standalone)validatePartReservation(reservation,spec,binding,prepared);
-  await openEditor();await ensureMetadataReadback();if(route.standalone)await checkedUploadedFingerprint(prepared.upload_reference_sha256);else await checkedFile();await checkedCover();
+  stage='submit_identity';
+  if(route.standalone){assertSameDraft();await metadataReadback();}else{await openEditor();await ensureMetadataReadback();}
+  if(route.standalone)await checkedUploadedFingerprint(prepared.upload_reference_sha256);else await checkedFile();await checkedCover();
   const cover=page.locator('.cover-main .cover-module-main:visible');if(await cover.count()!==1||await cover.getByText('添加封面',{exact:true}).count())fail('REPLAY_BROWSER_COVER_MISSING');
   await verify();const button=await unique(page.locator('span.submit-add:visible').filter({hasText:/^\s*立即投稿\s*$/}));
   await page.screenshot({path:path.join(output,'immediately-before-submit.png'),fullPage:true,timeout:20000});
-   await highestSourceCheck();await reserve('public-submit',{reservation});await verify();if(route.standalone){await checkedUploadedFingerprint(prepared.upload_reference_sha256);await guard();validatePartReservation(reservation,spec,binding,prepared);observingSubmittedPage=true;submittedPageProtectionObserved=false;submitClickState='issued_not_confirmed';}
+   stage='submit_intent';await highestSourceCheck();if(route.standalone)assertSameDraft();await reserve('public-submit',{reservation});await verify();if(route.standalone){await checkedUploadedFingerprint(prepared.upload_reference_sha256);await guard();validatePartReservation(reservation,spec,binding,prepared);assertSameDraft();observingSubmittedPage=true;submittedPageProtectionObserved=false;submitClickState='issued_not_confirmed';}
    return clickAndObserve(button);
  }
  async function clickAndObserve(button){
    try{
-    await button.click({timeout:5000});if(route.standalone){submitClickState='returned';await observeSubmittedPage();}
+    stage='submit_click';await button.click({timeout:5000});stage='submit_result';if(route.standalone){submitClickState='returned';await observeSubmittedPage();}
     const end=Date.now()+resultTimeoutMs;let observed;
     do{
      try{observed=await resultObservation({sameSubmit:true});}
@@ -679,9 +723,9 @@ export async function createReplayNativeDriver({page,context,spec,root,uploadTim
   const result=await resultObservation({known:external_id,publicLookup:Boolean(external_id)});await inventory('lookup');return result;
  }
  async function perform(action,value={}){
-  if(!['upload','prepare','submit','lookup'].includes(action)||busy)fail('REPLAY_BROWSER_OPERATION_INVALID');busy=true;
-  try{return await ({upload,prepare,submit:()=>submit(value.reservation),lookup:()=>lookup(value)})[action]();}
-  catch(e){const code=typeof e?.code==='string'&&/^[A-Z][A-Z0-9_]{1,100}$/.test(e.code)?e.code:'REPLAY_BROWSER_NATIVE_OPERATION_FAILED';await inventory('error-'+action).catch(()=>{});const evidence={action,error_code:code,publication_result_unknown:action==='submit',video_selection_attempted_in_session:videoSelectionAttempted};await write('error-'+cryptoRandomUUID()+'.json',evidence);await write('last-error.json',evidence);throw Object.assign(new Error(code,{cause:e}),{code});}
+  if(!['upload','prepare','submit','lookup'].includes(action)||busy)fail('REPLAY_BROWSER_OPERATION_INVALID');busy=true;stage=action;
+  try{return await ({upload,prepare:prepareForReservation,submit:()=>submit(value.reservation),lookup:()=>lookup(value)})[action]();}
+  catch(e){const code=typeof e?.code==='string'&&/^[A-Z][A-Z0-9_]{1,100}$/.test(e.code)?e.code:'REPLAY_BROWSER_NATIVE_OPERATION_FAILED';const evidence={action,stage,observed_at:new Date().toISOString(),original_error:safeBrowserError(e),error_code:code,publication_result_unknown:action==='submit',video_selection_attempted_in_session:videoSelectionAttempted};await write('error-'+cryptoRandomUUID()+'.json',evidence);await write('last-error.json',evidence);await inventory('error-'+action).catch(()=>{});throw Object.assign(new Error(code,{cause:e}),{code});}
   finally{busy=false;}
  }
  return Object.freeze({perform,output});
