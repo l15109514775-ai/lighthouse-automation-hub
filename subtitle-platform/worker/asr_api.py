@@ -2,7 +2,7 @@
 
 Primary   whisper-1 (verbose_json)  -> sentence segments with start/end (timeline source)
 Secondary qwen3-asr-flash           -> 60-second windows, cheap always-on second opinion
-Arbiter   gpt-4o-transcribe         -> 60-second windows, only when primary and secondary disagree
+Arbiter   gpt-transcribe         -> 60-second windows, only when primary and secondary disagree
 
 No local model is loaded here: the module only shells out to ffmpeg/ffprobe and
 calls the configured HTTPS endpoints. Keys are read from environment variables
@@ -333,7 +333,7 @@ def arbiter_window(audio, start, end, cfg, workdir, key=None, usage_sink=None):
     key = resolve_key(cfg, cfg.get('asr_arbiter_key_env', 'OPENAI_API_KEY'), key)
     part = cut_window(audio, start, end, Path(workdir) / f'arbiter-{int(start):05d}.wav')
     url = cfg.get('asr_arbiter_base_url', 'https://api.openai.com/v1').rstrip('/') + '/audio/transcriptions'
-    fields = {'model': cfg.get('asr_arbiter_model', 'gpt-4o-transcribe'), 'response_format': 'json'}
+    fields = {'model': cfg.get('asr_arbiter_model', 'gpt-transcribe'), 'response_format': 'json'}
     response = _post(url, key, fields=fields,
                      files={'file': ('window.wav', part.read_bytes(), 'audio/wav')})
     if usage_sink is not None:

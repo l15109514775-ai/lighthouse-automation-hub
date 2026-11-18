@@ -1,7 +1,9 @@
 'use strict';
 (()=>{
- const sections=new Set(['guide-cloud-identity','guide-pc','guide-android','guide-cloud-flow','guide-collaboration']);
+ const aliases={'guide-cloud-identity':'guide-cloud-flow','guide-pc':'guide-cloud-flow','guide-android':'guide-cloud-flow'};
+ const sections=new Set([...document.querySelectorAll('#guide-view [data-guide-target]')].map(b=>b.dataset.guideTarget));
  function openGuide(target){
+  target=aliases[target]||target;
   if(!sections.has(target))return;
   const section=document.getElementById(target);if(!section)return;
   switchView('guide');
@@ -12,8 +14,8 @@
  const helpAnchor=document.querySelector('#cloud-worker-settings .cloud-worker-guide');
  if(helpAnchor){
   const button=document.createElement('button');button.type='button';button.id='cloud-worker-help';
-  button.textContent='密钥怎么用（PC / 安卓）';button.onclick=()=>openGuide('guide-cloud-identity');helpAnchor.after(button);
+  button.textContent='查看字幕申请流程';button.onclick=()=>openGuide('guide-cloud-flow');helpAnchor.after(button);
  }
  const target=location.hash.slice(1);
- if(target==='guide')switchView('guide');else if(sections.has(target))openGuide(target);
+ if(target==='guide')switchView('guide');else openGuide(target);
 })();

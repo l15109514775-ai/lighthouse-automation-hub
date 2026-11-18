@@ -135,8 +135,9 @@ def gpt_models():
     try:
         with opener.open(req, timeout=30) as response:
             data = json.loads(response.read(2_000_000))
-            found = any(item.get('id') == 'gpt-6-luna' for item in data.get('data', []))
-            print(json.dumps({'http_status': response.status, 'gpt_6_luna_listed': found}))
+            cfg = read(ROOT / 'config.example.json')
+            found = {cfg['gpt_model'], cfg['review_model']} <= {item.get('id') for item in data.get('data', [])}
+            print(json.dumps({'http_status': response.status, 'configured_models_listed': found}))
             return found
     except urllib.error.HTTPError as error:
         print(json.dumps({'http_status': error.code})); return False

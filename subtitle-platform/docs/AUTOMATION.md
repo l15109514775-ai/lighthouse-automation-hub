@@ -48,7 +48,7 @@ ingest.py
 worker
   ├─ whisper-1 verbose_json → 句段与时间轴
   ├─ 千问 60 秒窗口 → 第二意见
-  ├─ gpt-4o-transcribe 只在分歧窗口调用（上限 10 次）
+  ├─ gpt-transcribe 只在分歧窗口调用（上限 10 次）
   ├─ 翻译（中转站）+ 审校 + ASS/SRT/报告
   └─ publish → 任务 succeeded，触发 completed 通知
 ```
@@ -77,7 +77,7 @@ select st_subtitle_auto_policy_set('<member-uuid>', true, 2, 2400);
 | `SUBTITLE_API_BASE` | `https://<env>.api.tcloudbasegateway.com/v1/rdb/rest/rpc` |
 | `SUBTITLE_PLATFORM_TOKEN` | 64 位 worker key（有效期 2125 年） |
 | `SUBTITLE_PLATFORM_GATEWAY_KEY` | CloudBase publish key（anon） |
-| `OPENAI_API_KEY` | whisper-1 / gpt-4o-transcribe，需要 Audio scope |
+| `OPENAI_API_KEY` | whisper-1 / gpt-transcribe，需要 Audio scope |
 | `DASHSCOPE_API_KEY` | 千问 MaaS key（`sk-ws-…`） |
 | `SUBTITLE_QWEN_TOKEN` | 同上，兼容旧路径 |
 | `SUBTITLE_GPT_TOKEN` | 翻译中转站 key |

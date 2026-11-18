@@ -1,0 +1,50 @@
+/* The two publishing panels share title columns and spacing below the review queue. */
+#board-view > :is(#oa-allowlists, details:has(textarea[name="caption"])) {
+  margin-block: 24px 0;
+  min-width: 0;
+}
+#board-view > :is(#oa-allowlists, details:has(textarea[name="caption"])) > summary {
+  display: grid;
+  grid-template-columns: 12px 9em minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 6px;
+  list-style: none;
+  font-size: 14px;
+  font-weight: 600;
+}
+#board-view > :is(#oa-allowlists, details:has(textarea[name="caption"])) > summary .eyebrow {
+  margin: 0;
+}
+#board-view > :is(#oa-allowlists, details:has(textarea[name="caption"])) > summary::before {
+  content: "▸";
+}
+#board-view > :is(#oa-allowlists, details:has(textarea[name="caption"]))[open] > summary::before {
+  content: "▾";
+}
+#oa-allowlists > details {
+  margin: 12px 0 0;
+  padding: 0;
+  border: 1px solid #dce5f0;
+  border-radius: 8px;
+  min-width: 0;
+}
+#oa-allowlists > details > summary {
+  display: list-item;
+  list-style-position: inside;
+  margin: 0;
+  padding: 12px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: #243852;
+  cursor: pointer;
+}
+#oa-allowlists > details[open] > summary {
+  border-bottom: 1px solid #e1e7f1;
+}
+#oa-allowlists > details > :not(summary) {
+  margin-inline: 14px;
+}
+#board-view > :is(#oa-allowlists, details:has(textarea[name="caption"])) > summary::-webkit-details-marker {
+  display: none;
+}

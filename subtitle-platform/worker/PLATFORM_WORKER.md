@@ -124,7 +124,7 @@ Exactly nine files are required: `Chinese.ass`, `Bilingual.ass`, `Chinese.srt`,
 `manifest.json`, `usage.json`. Each must be at most 500,000 raw bytes and the
 total at most 2,000,000. Missing files, symlinks and oversized bundles are refused.
 Names have no directory components. Base64 encodes original bytes unchanged;
-each file includes its byte size and SHA256. `model` is `gpt-6-luna`.
+each file includes its byte size and SHA256. `model` lists the translation and review models recorded for the delivery.
 
 The exact publish payload is durable in the private directory before submission.
 On timeout the adapter leaves `submitted_or_unknown` and preserves its lease.

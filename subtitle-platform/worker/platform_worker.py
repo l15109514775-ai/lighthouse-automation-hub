@@ -176,7 +176,7 @@ class Client:
         return data
 
 
-def validate_claim(data, expected_job=None):
+def validate_claim(data, expected_job=None, *, verified_audio=False):
     if not isinstance(data, dict):
         raise InvalidInput('claim_shape_invalid')
     job_id = valid_uuid(data.get('job_id'))
@@ -200,6 +200,8 @@ def validate_claim(data, expected_job=None):
                 data['max_video_seconds'] > 1200 or data['max_text_requests'] > 400 or
                 data['max_secondary_requests'] > 40):
             raise InvalidInput('server_job_authorization_invalid')
+    if verified_audio and data.get('handoff') == 'verified-audio-v1' and 'sources' not in data:
+        return job_id
     sources = data.get('sources')
     if not isinstance(sources, list) or not 1 <= len(sources) <= 10_000:
         raise InvalidInput('source_list_invalid')
@@ -386,7 +388,14 @@ def publish(client, claim, control, delivery=None, progress=None):
         if payload.get('lease_id') != claim['lease_id']:
             raise ReconciliationRequired('publish_lease_changed')
     else:
-        payload = {'lease_id':claim['lease_id'], 'model':'gpt-6-luna',
+        models = []
+        for marker in sorted((Path(delivery).parent / 'text').glob('*/request-state.json')):
+            info = worker.read(marker)
+            if info.get('state') == 'completed':
+                model = info.get('model', 'gpt-6-luna')
+                if model not in models:
+                    models.append(model)
+        payload = {'lease_id':claim['lease_id'], 'model':' / '.join(models) or 'unrecorded',
                    'files':bundle(delivery), 'progress':progress or {}}
         worker.save(payload_file,payload)
     worker.save(state_file,{'state':'submitted_or_unknown','lease_id':claim['lease_id']})
@@ -470,14 +479,14 @@ def execute(args):
             if not session_file.is_file() or session_file.is_symlink():
                 raise ReconciliationRequired('publish_only_requires_original_workspace_session')
             session=worker.read(session_file)
-            claim=session['claim'];validate_claim(claim,args.job_id)
+            claim=session['claim'];validate_claim(claim,args.job_id,verified_audio=bool(getattr(args,'audio_file',None) or getattr(args,'publish_only',False)))
             state=worker.read(control/'publish-state.json') if (control/'publish-state.json').is_file() else {}
             if state.get('state')!='published' and (not (control/'publish-payload.json').is_file() or (control/'publish-payload.json').is_symlink()):
                 raise ReconciliationRequired('publish_only_requires_saved_payload_no_model_fallback')
             return publish(client,claim,control)
         if session_file.exists():
             session=worker.read(session_file)
-            claim=session['claim']; validate_claim(claim,args.job_id)
+            claim=session['claim']; validate_claim(claim,args.job_id,verified_audio=bool(getattr(args,'audio_file',None) or getattr(args,'publish_only',False)))
         else:
             marker=control/'claim-state.json'
             if marker.exists() and worker.read(marker).get('state') != 'no_job':

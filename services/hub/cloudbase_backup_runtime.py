@@ -3,7 +3,7 @@
 Independent of production job migrations. This module never deletes a source,
 backup, log, media file, or cloud object and does not activate a scheduler.
 """
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -657,6 +657,12 @@ class OperationalArchive:
 
     def _snapshot(self, target):
         source = safe_file(self.root,self.root/'data/hub.sqlite3',maximum=self.limits.max_uncompressed_bytes)
+        # SQLite's ordinary VACUUM uses a transient database under /tmp. Keep
+        # both copies on the capacity-checked staging filesystem instead.
+        compact = target.with_suffix('.compact.sqlite3')
+        if compact.exists() or compact.is_symlink():
+            raise HubError('CLOUDBASE_BACKUP_STAGING_CONFLICT')
+        target.touch(mode=0o600, exist_ok=False)
         origin = sqlite3.connect(source.as_uri()+'?mode=ro',uri=True);copy = sqlite3.connect(target)
         excluded = {};redacted = {};modified_json_cells = 0
         try:
@@ -684,10 +690,14 @@ class OperationalArchive:
                             if clean != parsed:
                                 copy.execute(f'UPDATE {table} SET {name}=? WHERE rowid=?',(encoded(clean).decode(),rowid));modified_json_cells += 1
             if 'subscriptions' in tables: copy.execute('UPDATE subscriptions SET active=0')
-            copy.commit();copy.execute('VACUUM');copy.commit()
-            if copy.execute('PRAGMA integrity_check').fetchone()[0] != 'ok': raise HubError('CLOUDBASE_BACKUP_SNAPSHOT_INTEGRITY_FAILED')
+            copy.commit()
+            copy.execute('VACUUM INTO ?', (str(compact),))
+            if os.name == 'posix': compact.chmod(0o600)
+            with closing(sqlite3.connect(compact.as_uri()+'?mode=ro',uri=True)) as verified:
+                if verified.execute('PRAGMA integrity_check').fetchall()!=[('ok',)]:
+                    raise HubError('CLOUDBASE_BACKUP_SNAPSHOT_INTEGRITY_FAILED')
         finally: origin.close();copy.close()
-        if os.name == 'posix': target.chmod(0o600)
+        os.replace(compact, target)
         return {'kind':'credential-excluded operational snapshot','excluded_tables':excluded,'redacted_columns':redacted,
                 'redacted_json_cells':modified_json_cells,'database_integrity':'ok',
                 'restore_limitations':['Credentials and subscription secrets must be reprovisioned.',
@@ -1047,6 +1057,7 @@ class CloudBaseBackupRuntime:
             ledger.recover_after_exclusive_lock()
             operation=str(uuid.uuid4());ledger.start(operation,self.policy_sha256)
             archive=None
+            phase='archive_build'
             try:
                 bundle=OperationalArchive(self.root,self.limits).build(operation);archive=bundle['archive']
                 if prepare_only:
@@ -1056,19 +1067,51 @@ class CloudBaseBackupRuntime:
                 # Three live canary GETs plus two PUTs and two full GETs.
                 # Manifest is bounded by the
                 # adapter's 256KiB receipt bound, not an unbounded model reply.
+                phase='budget_preflight'
                 ledger.preflight(operation,network_bytes=2*bundle['bytes']+2*262144+canary['bytes']+2*8192+7*REQUEST_ALLOWANCE,requests=7)
                 raw=self.storage or CloudBaseCOSStorage(self.config,self.credentials)
+                phase='privacy_check'
                 fresh_canary=checker.check_live(raw,ledger,operation,canary)
                 storage=BudgetedStorage(raw,ledger,operation)
                 backup=CloudBaseBackup(self.root,self.config,storage)
+                phase='remote_transfer'
                 result=backup.upload_archive(archive,kind='database_snapshot')
+                phase='receipt_check'
                 candidate=backup.archive_prune_eligibility(archive,result['receipt_file'])
+                phase='verified_state_write'
                 ledger.finish(operation,'verified',archive=archive,receipt=result['receipt_file'])
                 return {'version':VERSION,'operation_id':operation,'bundle':bundle,'remote':result,
                     'prune_candidate':candidate,'budget':ledger.status(),'source_files_deleted':False,
                     'private_canary_reference':self.canary,'fresh_private_canary':fresh_canary}
-            except HubError as exc:
-                ledger.finish(operation,'upload_unknown' if exc.code=='CLOUDBASE_BACKUP_UPLOAD_UNKNOWN' or ledger.incomplete_remote_write(operation) else 'failed',archive=archive,code=exc.code);raise
-            except BaseException:
-                ledger.finish(operation,'upload_unknown' if archive and not prepare_only else 'failed',archive=archive,
-                              code='CLOUDBASE_BACKUP_OPERATION_INTERRUPTED');raise
+            except BaseException as exc:
+                # Record code locations and numeric provider/OS codes only. SQL,
+                # exception messages and local variables can contain secrets.
+                tb=exc.__traceback__
+                frames=[]
+                while tb:
+                    frames.append({'function':tb.tb_frame.f_code.co_name,'line':tb.tb_lineno})
+                    tb=tb.tb_next
+                code=exc.code if isinstance(exc,HubError) else 'CLOUDBASE_BACKUP_OPERATION_INTERRUPTED'
+                if isinstance(exc,sqlite3.Error):
+                    code='CLOUDBASE_BACKUP_SQLITE_ERROR'
+                evidence={'operation_id':operation,'stage':phase,'error_code':code,
+                          'exception_type':type(exc).__name__,'frames':frames[-12:],
+                          'sqlite_errorcode':getattr(exc,'sqlite_errorcode',None),
+                          'sqlite_errorname':getattr(exc,'sqlite_errorname',None),
+                          'errno':getattr(exc,'errno',None)}
+                try:
+                    _atomic_receipt(state/'failures'/(operation+'.json'),evidence)
+                except Exception as recording_error:
+                    exc.add_note('Backup diagnostic write failed: '+type(recording_error).__name__)
+                try:
+                    # A status-file failure can occur after the verified transaction commits.
+                    with closing(ledger.connect()) as db:
+                        current=db.execute('SELECT state FROM operations WHERE operation_id=?',(operation,)).fetchone()
+                    if current and current['state']!='verified':
+                        uncertain=code=='CLOUDBASE_BACKUP_UPLOAD_UNKNOWN' or ledger.incomplete_remote_write(operation)
+                        ledger.finish(operation,'upload_unknown' if uncertain else 'failed',archive=archive,code=code)
+                except Exception as recording_error:
+                    exc.add_note('Backup failure evidence write failed: '+type(recording_error).__name__)
+                if isinstance(exc,sqlite3.Error):
+                    raise HubError(code,review=True) from exc
+                raise

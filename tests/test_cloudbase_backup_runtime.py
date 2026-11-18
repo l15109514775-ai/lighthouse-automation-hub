@@ -434,3 +434,68 @@ def test_interrupted_pre_upload_operation_recovers_without_refunding_any_recorde
     assert ledger.status()['operations'][0]['state']=='interrupted_before_upload'
     assert ledger.status()['daily'][0]['reserved_network_bytes']==REQUEST_ALLOWANCE+100
     ledger.start(str(uuid.uuid4()),'1'*64)
+
+
+def test_sqlite_failure_records_location_without_raw_message(environment, monkeypatch):
+    def broken_snapshot(self, target):
+        with sqlite3.connect(':memory:') as db:
+            db.execute('SELECT * FROM private_table_name')
+    monkeypatch.setattr(OperationalArchive, '_snapshot', broken_snapshot)
+    with pytest.raises(HubError, match='CLOUDBASE_BACKUP_SQLITE_ERROR') as error:
+        environment.runtime().run_once()
+    assert isinstance(error.value.__cause__, sqlite3.OperationalError)
+    evidence, = (environment.root/'data/cloudbase-backup-state/failures').glob('*.json')
+    detail=json.loads(evidence.read_bytes())
+    assert (detail['stage'], detail['sqlite_errorname']) == ('archive_build','SQLITE_ERROR')
+    assert detail['frames'][-1]['function']=='broken_snapshot'
+    assert 'private_table_name' not in evidence.read_text()
+    assert not environment.provider.calls
+
+
+@pytest.mark.parametrize('fault', ['after_verification', 'bad_readback', 'put_interrupted'])
+def test_failed_next_backup_preserves_verified_version_and_fences_repeat(environment, monkeypatch, fault):
+    e=environment
+    previous=e.runtime().run_once()
+    original_objects=dict(e.provider.objects)
+    if fault=='after_verification':
+        finish=BackupLedger.finish
+        def interrupt(ledger, operation, state, **kwargs):
+            if state=='verified':
+                raise InterruptedError('injected before verified commit')
+            return finish(ledger, operation, state, **kwargs)
+        monkeypatch.setattr(BackupLedger,'finish',interrupt)
+        expected=InterruptedError
+    elif fault=='bad_readback':
+        request=e.provider.request
+        def corrupt(url, hosts, **kwargs):
+            if kwargs['method']=='GET' and '/canary/' not in url:
+                return Connection(),Response(b'incorrect')
+            return request(url,hosts,**kwargs)
+        monkeypatch.setattr(e.storage,'request',corrupt)
+        expected=HubError
+    else:
+        e.provider.put_unknown=True
+        expected=HubError
+    with pytest.raises(expected):
+        e.runtime().run_once()
+    calls=len(e.provider.calls)
+    with pytest.raises(HubError, match='CLOUDBASE_BACKUP_RECONCILIATION_REQUIRED'):
+        e.runtime().run_once()
+    assert len(e.provider.calls)==calls
+    assert all(e.provider.objects[k]==v for k,v in original_objects.items())
+    with sqlite3.connect(e.root/LEDGER_RELATIVE) as db:
+        assert db.execute("SELECT operation_id FROM operations WHERE state='verified'").fetchall()==[(previous['operation_id'],)]
+        assert db.execute("SELECT count(*) FROM operations WHERE state='upload_unknown'").fetchone()==(1,)
+
+
+def test_compaction_of_database_larger_than_sidecar_tmpfs(environment):
+    from contextlib import closing
+    with sqlite3.connect(environment.root/'data/hub.sqlite3') as db:
+        db.execute('CREATE TABLE large_fixture(payload BLOB)')
+        db.execute('INSERT INTO large_fixture VALUES(zeroblob(?))', (65*1024*1024,))
+    target=environment.root/'compacted.sqlite3'
+    OperationalArchive(environment.root, replace(BackupLimits(), max_uncompressed_bytes=256_000_000))._snapshot(target)
+    with closing(sqlite3.connect(target)) as db:
+        assert db.execute('SELECT length(payload) FROM large_fixture').fetchone()==(65*1024*1024,)
+        assert db.execute('SELECT count(*) FROM bilibili_credentials').fetchone()==(0,)
+    assert not target.with_suffix('.compact.sqlite3').exists()

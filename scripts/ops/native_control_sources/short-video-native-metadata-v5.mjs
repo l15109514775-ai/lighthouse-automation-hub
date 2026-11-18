@@ -96,8 +96,9 @@ export async function handleNativeControl({page,spec,output,control_action,helpe
   if(await source.inputValue()!==meta.source){await check();await source.fill(meta.source);await check();await source.blur();}
   if(await source.inputValue()!==meta.source)fail('METADATA_SOURCE_READBACK_FAILED');
   const category=await unique(page.locator('.video-human-type .select-controller:visible'));
-  if((await category.innerText()).trim()!==meta.category_label){
-   if(!['音乐','游戏','动画'].includes((await category.innerText()).trim()))fail('METADATA_CATEGORY_CHANGED');
+  const currentCategory=(await category.innerText()).trim();
+  if(currentCategory!==meta.category_label){
+   if(!currentCategory)fail('METADATA_CATEGORY_CHANGED');
    await check();await category.click();
    const candidates=page.locator('.video-human-type .select-container:visible').getByText(meta.category_label,{exact:true}).filter({visible:true});
    const selected=await unique(candidates,'METADATA_CATEGORY_OPTION_AMBIGUOUS');

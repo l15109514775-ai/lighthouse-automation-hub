@@ -58,7 +58,9 @@ def main():
                 result = subprocess.run([sys.executable, FETCH, job], capture_output=True, text=True, timeout=1800)
                 log(event='fetch_done', job=job, code=result.returncode,
                     seconds=round(time.time() - started, 1),
-                    tail=(result.stdout or result.stderr or '')[-400:])
+                    tail=(result.stdout or '')[-400:],
+                    failure_type=(result.stderr.strip().splitlines()[-1].split(':')[0][:80]
+                                  if result.returncode and result.stderr and result.stderr.strip().splitlines()[-1].split(':')[0].isidentifier() else None))
         except Exception as error:
             log(event='cycle_failed', error=type(error).__name__, detail=str(error)[:200])
         time.sleep(INTERVAL)

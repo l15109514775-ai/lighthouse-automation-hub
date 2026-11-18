@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 
 API = 'https://example-env.api.tcloudbasegateway.com/v1/rdb/rest/rpc/st_cloud_worker_call'
-INGEST = 'http://43.153.83.217:18081/ingest'
+INGEST = os.environ.get('SUBTITLE_INGEST_URL', 'http://ingest.example.invalid:18081/ingest')
 ROOT = '/root/subtitle-work'
 
 
@@ -31,6 +31,37 @@ def rpc(payload, timeout=60):
                                           'Content-Type': 'application/json'})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode())
+
+
+def send_audio(job, claim, audio):
+    import base64
+    fields = ('job_id', 'lease_id', 'state', 'sha256', 'byte_size', 'source_expires_at',
+              'max_video_seconds', 'max_text_requests', 'max_secondary_requests',
+              'authorization_scope', 'workflow_version')
+    compact = {k: claim[k] for k in fields if k in claim}
+    compact['handoff'] = 'verified-audio-v1'
+    encoded = base64.b64encode(json.dumps(compact,separators=(',', ':')).encode()).decode()
+    if len(encoded) > 4096:
+        raise ValueError('handoff_metadata_oversized')
+    with open(audio, 'rb') as f:
+        data = f.read(60*1024*1024+1)
+    if not 0 < len(data) <= 60*1024*1024:
+        raise ValueError('handoff_audio_size')
+    headers = {'Content-Type':'audio/mpeg', 'X-Token':ENV['SUBTITLE_INGEST_TOKEN'],
+               'X-Job-Id':job, 'X-Claim':encoded, 'X-Source-Sha256':claim['sha256'],
+               'X-Audio-Sha256':hashlib.sha256(data).hexdigest()}
+    print(json.dumps({'event':'handoff_start','job':job,'header_bytes':len(encoded),'audio_bytes':len(data)}),flush=True)
+    try:
+        req = urllib.request.Request(INGEST,data=data,headers=headers,method='POST')
+        with urllib.request.urlopen(req,timeout=3600) as response:
+            result=json.load(response)
+        if result.get('state')!='processed' or result.get('code')!=0:
+            raise RuntimeError('ingest_worker_failed')
+    except Exception as error:
+        print(json.dumps({'event':'handoff_failed','job':job,'error':type(error).__name__,
+                          'http_status':getattr(error,'code',None)}),flush=True)
+        raise
+    print(json.dumps({'event':'ingested','job':job,'state':'processed'}),flush=True)
 
 
 def main():
@@ -67,18 +98,7 @@ def main():
     audio = os.path.join(work, 'audio.mp3')
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', source, '-vn', '-ac', '1', '-ar', '16000',
                     '-b:a', '64k', audio], check=True)
-    audio_sha = hashlib.sha256(open(audio, 'rb').read()).hexdigest()
-    audio_bytes = os.path.getsize(audio)
-    import base64
-    headers = {'Content-Type': 'audio/mpeg', 'X-Token': ENV['SUBTITLE_INGEST_TOKEN'], 'X-Job-Id': job,
-               'X-Claim': base64.b64encode(json.dumps(claim).encode()).decode(),
-               'X-Source-Sha256': claim['sha256'], 'X-Audio-Sha256': audio_sha}
-    with open(audio, 'rb') as fh:
-        req = urllib.request.Request(INGEST, data=fh.read(), method='POST', headers=headers)
-        with urllib.request.urlopen(req, timeout=3600) as r:
-            result = json.loads(r.read().decode())
-    print(json.dumps({'event': 'ingested', 'job': job, 'audio_bytes': audio_bytes,
-                      'audio_sha256': audio_sha, 'result': result}), flush=True)
+    send_audio(job,claim,audio)
     shutil.rmtree(work, ignore_errors=True)
     return 0
 

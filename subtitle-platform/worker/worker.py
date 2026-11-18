@@ -97,8 +97,16 @@ def merge(rows, output):
     merged = []
     for original, translated in zip(rows, output):
         text = translated.get('zh') if isinstance(translated, dict) else None
-        if not isinstance(translated, dict) or type(translated.get('id')) is not int or translated.get('id') != original['id'] or not isinstance(text, str) or not text.strip():
+        if not isinstance(translated, dict) or type(translated.get('id')) is not int or translated.get('id') != original['id'] or not isinstance(text, str):
             raise ValueError('Model changed IDs/order or omitted translation')
+        if not text.strip():
+            # One isolated kana sound (including a contracted sound such as きゃ).
+            sound = unicodedata.normalize('NFKC', original['text']).strip().strip('。、,.!?！？…「」『』').strip()
+            if not re.fullmatch(r'[ぁ-ゖァ-ヺ][ゃゅょャュョぁぃぅぇぉァィゥェォ]?', sound):
+                raise ValueError('Model omitted translation')
+            merged.append(dict(original, zh='〔单音，待听校〕', review=True,
+                               empty_sound_requires_listening=True))
+            continue
         retained_acronym=False
         retained_number=False
         if not re.search(r'[\u3400-\u9fff]',text):
@@ -116,6 +124,9 @@ def merge(rows, output):
                 raise ValueError('Translation does not contain Chinese text; requires review')
         if re.search(r'[{}<>]|\\[Nnh]', text):
             raise ValueError('Model invented subtitle markup')
+        if original.get('empty_sound_requires_listening'):
+            # Keep the listening flag visible in the exported subtitles after model review.
+            text = '〔单音，待听校〕'
         merged.append(dict(original, zh=text.strip(), review=bool(original.get('review') or translated.get('review') or retained_acronym)))
     return merged
 
@@ -233,6 +244,17 @@ def transcribe(audio, job, cfg):
     return [dict(row, id=i) for i, row in enumerate(rows, 1)]
 
 
+def phase_model(cfg, phase):
+    key, approved = {'translate': ('gpt_model', ('gpt-6.1-sol', 'gpt-6.2-sol')),
+                     'review': ('review_model', ('gpt-6-astra', 'gpt-6.2-astra'))}[phase]
+    # Preserve saved job configs from before reviews had their own model.
+    if cfg.get('gpt_model') == 'gpt-6-luna' and 'review_model' not in cfg:
+        return cfg['gpt_model']
+    if cfg.get(key) not in approved:
+        raise ValueError('Unapproved subtitle model for ' + phase)
+    return cfg[key]
+
+
 def relay(rows, folder, cfg, phase, secondary, *, reservation=None):
     output = folder / 'merged.json'
     if output.exists():
@@ -246,8 +268,7 @@ def relay(rows, folder, cfg, phase, secondary, *, reservation=None):
     base = urlsplit(cfg['gpt_base_url'])
     if base.scheme != 'https' or base.hostname not in ('text-provider.example.invalid','api.chr1.com','api.chr6.com') or base.path.rstrip('/') != '/v1' or base.query or base.fragment or base.username or base.password or base.port not in (None,443):
         raise ValueError('Only the existing GPT relay endpoints are permitted')
-    if cfg['gpt_model'] != 'gpt-6-luna':
-        raise ValueError('Only the existing GPT text model route is enabled')
+    model = phase_model(cfg, phase)
     if not response_file.exists():
         key = os.environ.get('SUBTITLE_GPT_TOKEN', '')
         if not key or any(c.isspace() for c in key):
@@ -262,9 +283,9 @@ def relay(rows, folder, cfg, phase, secondary, *, reservation=None):
         window_start = min(r['start'] for r in rows)
         window_end = max(r['end'] for r in rows)
         evidence = [s for s in secondary if s['end'] >= window_start and s['start'] <= window_end]
-        payload = {'model': cfg['gpt_model'], 'store':False, 'stream':False, 'max_output_tokens':cfg['max_output_tokens'],
+        payload = {'model': model, 'store':False, 'stream':False, 'max_output_tokens':cfg['max_output_tokens'],
                    'instructions':prompt, 'input':[{'role':'user','content':[{'type':'input_text','text':json.dumps({'cues':[{'id':r['id'],'text':r['text'],**({'zh':r['zh']} if 'zh' in r else {})} for r in rows], 'secondary_text':[s['text'] for s in evidence]},ensure_ascii=False)}]}]}
-        save(marker, {'state':'request_in_progress_or_unknown','phase':phase,'model':cfg['gpt_model']})
+        save(marker, {'state':'request_in_progress_or_unknown','phase':phase,'model':model})
         try:
             if reservation is None:
                 reserve(folder.parents[1], cfg, 'text')
@@ -297,7 +318,7 @@ def relay(rows, folder, cfg, phase, secondary, *, reservation=None):
     text='\n'.join(p.get('text','') for o in data.get('output',[]) if o.get('type')=='message' for p in o.get('content',[]) if p.get('type')=='output_text')
     merged=merge(rows,json.loads(text))
     save(output,merged)
-    save(marker,{'state':'completed','phase':phase,'usage':data.get('usage'),'actual_billing_verified':False})
+    save(marker,{'state':'completed','phase':phase,'model':read(marker).get('model', model),'usage':data.get('usage'),'actual_billing_verified':False})
     return merged
 
 
@@ -305,9 +326,10 @@ def text_readiness(cfg):
     base = urlsplit(cfg['gpt_base_url'])
     if (base.scheme != 'https' or base.hostname not in ('text-provider.example.invalid','api.chr1.com','api.chr6.com') or
             base.path.rstrip('/') != '/v1' or base.query or base.fragment or
-            base.username or base.password or base.port not in (None, 443) or
-            cfg['gpt_model'] != 'gpt-6-luna'):
-        raise ValueError('Only the existing text-provider.example.invalid/v1 gpt-6-luna route is approved')
+            base.username or base.password or base.port not in (None, 443)):
+        raise ValueError('Unapproved subtitle relay endpoint')
+    for phase in ('translate', 'review'):
+        phase_model(cfg, phase)
     key = os.environ.get('SUBTITLE_GPT_TOKEN', '')
     if not key or any(c.isspace() for c in key):
         raise ValueError('Configure the relay secret in the cloud secret store')

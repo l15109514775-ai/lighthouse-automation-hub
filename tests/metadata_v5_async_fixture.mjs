@@ -69,13 +69,13 @@ try{
  const result=await handleNativeControl({page,spec,output:root,control_action:'fill_metadata',helpers});
  const events=await page.evaluate(()=>window.events);
  assert.equal(result.submitted,false);assert.equal(result.submit_implemented,false);assert.equal(result.cover_modified,false);assert.equal(result.metadata_ready,false);
- if(['async_animation','async_game','legacy_music'].includes(scenario)){
+ if(['async_animation','async_game','legacy_music','unexpected_category'].includes(scenario)){
   assert.equal(result.state,'text_metadata_verified_cover_pending',JSON.stringify({result,pageErrors,events}));assert.equal(result.text_metadata_verified,true);
   assert.equal(result.creation_statement,'内容为转载');assert.equal(result.source,metadata.source);assert.equal(result.category,'娱乐');assert.equal(result.description,metadata.description);
   assert.deepEqual(new Set(result.tags),new Set(metadata.tags));assert.equal(events.repost,1);assert.equal(events.category,1);
  }else{
   const expected={duplicate_option:'METADATA_NATIVE_CONTROL_AMBIGUOUS',option_timeout:'METADATA_NATIVE_CONTROL_TIMEOUT',duplicate_source:'METADATA_NATIVE_CONTROL_AMBIGUOUS',
-   source_timeout:'METADATA_NATIVE_CONTROL_TIMEOUT',protected_wait:'METADATA_PROTECTION_REQUIRED',unexpected_category:'METADATA_CATEGORY_CHANGED',duplicate_category:'METADATA_CATEGORY_OPTION_AMBIGUOUS',protected_source_blur:'METADATA_PROTECTION_REQUIRED',protected_tag_enter:'METADATA_PROTECTION_REQUIRED'};
+   source_timeout:'METADATA_NATIVE_CONTROL_TIMEOUT',protected_wait:'METADATA_PROTECTION_REQUIRED',duplicate_category:'METADATA_CATEGORY_OPTION_AMBIGUOUS',protected_source_blur:'METADATA_PROTECTION_REQUIRED',protected_tag_enter:'METADATA_PROTECTION_REQUIRED'};
   assert.equal(result.state,'blocked');assert.equal(result.error_code,expected[scenario]);
   assert.equal(events.category,scenario==='protected_tag_enter'?1:0);if(['duplicate_option','option_timeout','protected_wait'].includes(scenario))assert.equal(events.repost,0);
   if(scenario==='protected_source_blur')assert.equal(events.sourceBlur,0);

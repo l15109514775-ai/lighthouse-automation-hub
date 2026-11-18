@@ -52,10 +52,11 @@
           note:'结构检查和警告不能证明听校完成或语义准确。原始字幕保留；请在字幕软件中按编号、时间段定位。'};
  }
  function usageLines(usage){
-  const labels={text:'OpenAI 文字（翻译/复核）',qwen:'千问（旧本地）',
+  const labels={text:'OpenAI 文字（翻译/复核）',
                 qwen_asr:'千问 ASR（官方 API）',openai_asr:'OpenAI ASR（whisper/裁判）'};
   return Object.entries(labels).map(([provider,label])=>{
    const u=usage?.[provider];
+   if(provider.endsWith('_asr') && !u)return label+'：进度摘要未包含此项，请打开质量报告查看交付包里的用量。';
    if(!u||!count(u.reported_requests))return label+'：尚无可识别的用量返回；不代表零用量或零费用。';
    const metric=key=>count(u[key])===null?'未返回该字段':`${show(u[key])}（${show(u[key+'_reports'])}次有此字段）`;
    const total=count(u.total_tokens)===null?'':`，总token ${metric('total_tokens')}`;
