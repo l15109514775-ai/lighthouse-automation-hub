@@ -80,6 +80,12 @@ def parsed_job(row):
     return result
 
 
+def dispatch_resources(plan,free):
+    from .replay_multipart_v4 import evaluate_whole_resources
+    from .rolling_replay import evaluate
+    return evaluate(plan,free,evaluate_whole_resources(plan,free))
+
+
 class ReplayFIFOV4:
     def __init__(self,settings,store,*,clock=time.time):
         self.settings,self.store,self.clock=settings,store,clock
@@ -589,7 +595,7 @@ class ReplayFIFOV4:
                 plan_job=self.store.get(c['plan_job_id']);source_payload=self.source_payload_for(c,plan_job)
                 validate_whole_replay_plan(plan,planning_policy,official_raw=source_payload['raw'])
                 if data['candidate_id']!=c['candidate_id'] or data['plan_sha256']!=sha(plan):fail('REPLAY_FIFO_PLAN_BINDING_CHANGED')
-                resource=evaluate_whole_resources(plan,free)
+                resource=dispatch_resources(plan,free)
                 if resource['state']!='ready':
                     self._capacity_wait(c,plan,resource,p);deferred.append({'candidate_id':c['candidate_id'],'reason':'INSUFFICIENT_PEAK_DISK','required_free_bytes':resource['required_free_bytes']});continue
                 try:self._fresh(c,p)
@@ -636,6 +642,11 @@ class ReplayFIFOV4:
                     'policy_sha256':p['_sha256'],'identity_sha256':c['identity_sha256'],'plan_job_id':c['plan_job_id'],
                     'plan_sha256':sha(plan)}}
                 if PLANNING_SOURCE in plan_job['result']:payload[PLANNING_SOURCE]=deepcopy(plan_job['result'][PLANNING_SOURCE])
+                from .rolling_replay import enabled
+                direct=enabled(plan)
+                if direct:
+                    if free<direct['free_bytes']:return {'state':'waiting_resource','created':[]}
+                    payload['direct_replay']=direct
                 ident=self._insert_job(db,c,DOWNLOAD_JOB,p,payload)
                 db.execute('INSERT INTO replay_fifo_dispatches_v4 VALUES(?,?,?,?,?,?)',
                     (str(uuid.uuid4()),c['candidate_id'],ident,day,self.clock(),p['_sha256']))
@@ -666,11 +677,16 @@ class ReplayFIFOV4:
             c=self.candidate(w['candidate_id']);j=self.store.get(c['plan_job_id']);plan=j['result']['replay_fifo_plan_v4']['plan']
             validate_whole_replay_plan(plan,planning_policy,official_raw=self.source_payload_for(c,j)['raw'])
             if sha(plan)!=w['plan_sha256']:fail('REPLAY_FIFO_RESOURCE_BINDING_CHANGED')
-            observation=evaluate_whole_resources(plan,free);state='hold' if now>=w['deadline'] else 'ready' if observation['state']=='ready' else 'waiting_resource'
+            observation=dispatch_resources(plan,free);state='hold' if now>=w['deadline'] else 'ready' if observation['state']=='ready' else 'waiting_resource'
             with self.store.transaction() as db:
                 actual=db.execute('SELECT * FROM replay_fifo_capacity_v4 WHERE candidate_id=?',(c['candidate_id'],)).fetchone()
                 if not actual or dict(actual)!=w:continue
                 record=json.loads(w['record']);record.update(state=state,polls=w['polls']+1,last_checked_at=now,free_bytes=free)
+                if observation['required_free_bytes']!=w['required_free_bytes']:
+                    record.update(required_free_bytes=observation['required_free_bytes'],
+                                  resource_model=observation.get('resource_model','whole'))
+                    db.execute('UPDATE replay_fifo_capacity_v4 SET required_free_bytes=? WHERE candidate_id=?',
+                               (observation['required_free_bytes'],w['candidate_id']))
                 db.execute('UPDATE replay_fifo_capacity_v4 SET state=?,next_check=?,polls=?,record=? WHERE candidate_id=?',(state,min(now+300,w['deadline']),w['polls']+1,encode(record),c['candidate_id']))
                 if state=='ready':
                     db.execute("UPDATE replay_fifo_v4 SET state='plan_queued',reason=NULL,updated_at=? WHERE candidate_id=? AND state='waiting_resource'",(now,c['candidate_id']));ready.append(c['candidate_id'])

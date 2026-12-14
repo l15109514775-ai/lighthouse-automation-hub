@@ -452,11 +452,28 @@ def category_for(code, state=None, evidence=None):
     return 'review' if state=='awaiting_review' and not code else 'unknown'
 
 
+RSS_HOLDS = {
+    'YOUTUBE_RSS_ITEM_PRIVATE': '播放器提示该视频为私密内容。',
+    'YOUTUBE_RSS_ITEM_MEMBERS_ONLY': '播放器提示该视频仅限频道会员。',
+    'YOUTUBE_RSS_ITEM_REGION': '播放器提示该视频存在地区限制。',
+    'YOUTUBE_RSS_ITEM_AGE': '播放器提示该视频需要年龄验证。',
+    'YOUTUBE_RSS_ITEM_UNAVAILABLE': '播放器提示该视频不可用。',
+    'YOUTUBE_RSS_ITEM_UNPLAYABLE': '该视频未通过可播放性检查。',
+    'YOUTUBE_RSS_PLAYER_UNKNOWN': '播放器返回了无法归类的提示，原因未确认。',
+    'YOUTUBE_RSS_NOT_PUBLIC': '该视频未通过公开可见性检查。',
+}
+
+
 def current_incidents(body):
     issues=[]
     jobs={j['job_id']:j for j in body['jobs']}
     def add(scope, category, code, disposition, severity, **evidence):
         summary,action=GUIDANCE[category]
+        if scope=='rss_candidate' and code in RSS_HOLDS:
+            summary=RSS_HOLDS[code]+' 这条记录只挂起当前视频。'
+            action='核实该视频的公开状态。其他录播能否采集请查看全局采集状态。'
+        elif scope=='rss_candidate' and code=='YOUTUBE_PLAYER_CHALLENGE':
+            summary,action=GUIDANCE['challenge']
         issues.append(dict(scope=scope,category=category,code=code,disposition=disposition,severity=severity,
                            summary=summary,next_action=action,**evidence))
 

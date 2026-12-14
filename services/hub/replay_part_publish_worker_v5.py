@@ -129,6 +129,9 @@ class PartReplayWorkerHandler:
             attempt=state.get('attempt_id') or str(uuid.uuid4())
             if not lookup_only:
                 service._require_workflow_launch(service.policy())
+                if state['state']=='prepared' and binding.get('source_contract',{}).get('processing_model')=='direct_tracks_sequential_v1':
+                    from .rolling_replay import ensure_selected
+                    ensure_selected(service,job,binding)
                 if state['state']=='prepared':service.bind_browser_attempt(WORKER_PRINCIPAL,job['job_id'],attempt_id=attempt)
                 self.cover_provider(job,binding,attempt)
                 service.verify_for_publish(job['job_id'])

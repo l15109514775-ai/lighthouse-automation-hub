@@ -16,6 +16,7 @@ config/hub.toml
 config/reviewers.toml
 config/rights.toml
 config/youtube-download-policy.toml
+config/youtube-download-account-v1.json
 config/short-video-web-policy.toml
 config/cloudbase-backup.toml
 config/tweet-rights.toml

@@ -16,7 +16,7 @@ export function validatePartContract(s){
   c.whole_plan_sha256!==s.whole_plan_sha256||!SHA.test(c.source_sha256||'')||!Number.isSafeInteger(c.source_bytes)||c.source_bytes<1||
   !numeric(c.source_duration_seconds)||c.source_duration_seconds<=0||c.source_duration_seconds!==s.source_duration_seconds||
   c.operating_not_before!==CUTOFF||!numeric(Date.parse(c.source_actual_start_time))||Date.parse(c.source_actual_start_time)<Date.parse(CUTOFF)||
-  !['single_whole_passthrough_v5','lossless_segmented_v4'].includes(c.processing_model)||!descriptor(c.output)||
+  !['single_whole_passthrough_v5','lossless_segmented_v4','direct_tracks_sequential_v1'].includes(c.processing_model)||!descriptor(c.output)||
   c.output.index!==s.part_index||c.output.file!==s.file||c.output.bytes!==s.file_bytes||c.output.sha256!==s.artifact_sha256||c.output.duration!==s.duration_seconds||
   s.part_idempotency_key!==canonicalDigest(['bilibili','youtube',s.source_id,'site_uid:'+s.target_site_uid,s.parts_manifest_sha256,s.part_index,s.artifact_sha256,'video_website_replay_part_v5_p'+String(s.part_index+1).padStart(2,'0')])||
   !c.delivery_manifest||c.delivery_manifest.sha256!==s.parts_manifest_sha256||canonicalDigest(c.delivery_manifest)!==canonicalDigest(s.processing_manifest)||
@@ -49,13 +49,19 @@ export async function checkPartSourceFiles(root,s){
  if(s.file!==canonicalPartFile(root,s))fail('REPLAY_PART_CANONICAL_FILE_CHANGED');
  const delivery=await checkedDocument(c.delivery_manifest,path.join(area,'delivery-v5','manifest.json'));
  const verified=await checkedDocument(c.download_receipt,path.join(area,'verified.json'));
- const original=delivery.source;
+ const original=delivery.source,direct=c.processing_model==='direct_tracks_sequential_v1';
+ if(direct&&(!Array.isArray(original?.tracks)||original.tracks.length!==2||
+   original.tracks.some((x,i)=>!SHA.test(x.sha256)||!Number.isSafeInteger(x.bytes)||x.bytes<=0||
+     path.dirname(x.file)!==area||!(i===0?/^stream-[a-zA-Z0-9_-]+[.]mp4$/:/^stream-[a-zA-Z0-9_-]+[.]m4a$/).test(path.basename(x.file)))||
+   original.tracks[0].bytes+original.tracks[1].bytes!==original.bytes||
+   canonicalDigest(original.tracks)!==original.sha256||verified?.receipt?.track_set_sha256!==original.sha256||
+   canonicalDigest(verified.source_asset?.tracks)!==original.sha256))fail('REPLAY_PART_TRACK_SET_CHANGED');
  if(delivery.version!=='replay-parts-delivery-manifest-v5'||delivery.processing_model!==c.processing_model||delivery.whole_plan_sha256!==s.whole_plan_sha256||
-  original?.file!==path.join(area,'original.mp4')||original.bytes!==c.source_bytes||original.sha256!==c.source_sha256||original.duration!==c.source_duration_seconds||!packetShape(original.packet_evidence)||
+  original?.file!==(direct?null:path.join(area,'original.mp4'))||original.bytes!==c.source_bytes||original.sha256!==c.source_sha256||original.duration!==c.source_duration_seconds||!packetShape(original.packet_evidence)||
   !Array.isArray(delivery.outputs)||delivery.outputs.length!==s.part_count||!Array.isArray(delivery.output_packet_coverage)||delivery.output_packet_coverage.length!==s.part_count||
   canonicalDigest(delivery.outputs[s.part_index])!==canonicalDigest(c.output)||verified.version!=='youtube-whole-replay-download-v4'||
   verified.source_asset?.file!==original.file||verified.source_asset.bytes!==original.bytes||verified.source_asset.sha256!==original.sha256||verified.source_asset.duration!==original.duration||
-  canonicalDigest(verified.source_asset.packet_evidence)!==canonicalDigest(original.packet_evidence)||verified.receipt?.source_to_merged_packet_coverage_verified!==true||
+  canonicalDigest(verified.source_asset.packet_evidence)!==canonicalDigest(original.packet_evidence)||verified.receipt?.[direct?'source_to_parts_packet_coverage_verified':'source_to_merged_packet_coverage_verified']!==true||
   verified.human_review!==false||verified.publication_authorized!==false||verified.creator_original_bytes_verified!==false)fail('REPLAY_PART_DELIVERY_BINDING_CHANGED');
  let combined={video:{packets:0,chain:'0'.repeat(64)},audio:{packets:0,chain:'0'.repeat(64)}},duration=0;
  const files=new Set(),keys=new Set();
@@ -65,7 +71,7 @@ export async function checkPartSourceFiles(root,s){
   if(!descriptor(output)||output.index!==i||output.file!==expected||files.has(output.file)||keys.has(output.part_idempotency_key)||
    packet?.index!==i||!packetShape(packet.packet_before)||!packetShape(packet.packet_after)||canonicalDigest(packet.packet_before)!==canonicalDigest(combined)||
    ['audio','video'].some(k=>packet.packet_after[k].packets<packet.packet_before[k].packets)||
-   c.processing_model==='lossless_segmented_v4'&&(output.bytes>14000000000||output.duration>36000))fail('REPLAY_PART_PACKET_CHAIN_CHANGED');
+   c.processing_model!=='single_whole_passthrough_v5'&&(output.bytes>14000000000||output.duration>36000))fail('REPLAY_PART_PACKET_CHAIN_CHANGED');
   duration+=output.duration;combined=packet.packet_after;files.add(output.file);keys.add(output.part_idempotency_key);
  }
  if(canonicalDigest(combined)!==canonicalDigest(original.packet_evidence)||Math.abs(duration-c.source_duration_seconds)>2)fail('REPLAY_PART_WHOLE_COVERAGE_CHANGED');

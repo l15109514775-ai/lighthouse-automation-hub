@@ -90,8 +90,8 @@ def guard_player(reply, label, client=None):
     play=reply.get('playabilityStatus') or {}
     if play.get('status')=='LIVE_STREAM_OFFLINE':stop('YOUTUBE_RSS_NOT_ENDED')
     if play.get('status') and play['status']!='OK':
-        from adapters.youtube_rss_replay import player_error
-        stop(player_error(play))
+        from adapters.youtube_rss_replay import player_decision
+        stop(player_decision(play))
     try:
         engine.clear_stream_player_guard(reply)
     except HubError as e:
@@ -180,13 +180,13 @@ class Bounded(YoutubeDL):
                     reply=json.JSONDecoder().raw_decode(page[mark.end():])[0]
                     play=reply.get('playabilityStatus') or {}
                     state['initial_status']=play.get('status')
-                    reason=str(play.get('reason','')).lower()
-                    state['challenge_prompt']=any(w in reason for w in ('not a bot','confirm you','robot','captcha'))
+                    from adapters.youtube_rss_replay import player_decision
+                    decision=player_decision(play)
+                    state['challenge_prompt']=decision=='YOUTUBE_PLAYER_CHALLENGE'
                     if state['challenge_prompt']:state['human_verification']=True;stop('YOUTUBE_PLAYER_CHALLENGE')
                     if play.get('status')=='LIVE_STREAM_OFFLINE':stop('YOUTUBE_RSS_NOT_ENDED')
                     if play.get('status')!='OK':
-                        from adapters.youtube_rss_replay import player_error
-                        stop(player_error(play))
+                        stop(decision)
                     guard_player(reply,'watch')
                     if play.get('status')!='OK':stop('YOUTUBE_RSS_PLAYER_ACCESS_REQUIRED')
                     v=reply['videoDetails'];m=reply['microformat']['playerMicroformatRenderer'];candidate=store.query("select entry,feed_sha from replay_rss_candidates_v1 where video_id=?",(V,))[0]
@@ -281,8 +281,9 @@ def main():
         probe()  # The parent Worker holds the video lock and renews the lease.
     except Halt as e:
         state['error']=str(e)
-        if state['error'] in ('YOUTUBE_PLAYER_CHALLENGE','YOUTUBE_DOWNLOAD_ACCESS_RESTRICTED'):
-            gate.trip('YOUTUBE_DOWNLOAD_ACCESS_RESTRICTED',J)
+        from adapters.youtube_rss_replay import gate_code
+        if gate_code(state['error']):
+            gate.trip(gate_code(state['error']),J)
     except BaseException as e:
         import traceback
         state['error']=classified(e)

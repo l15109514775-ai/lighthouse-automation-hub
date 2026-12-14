@@ -97,8 +97,73 @@ def checked_at(row):
 def player_error(play):
     """Only an ordinary sign-in prompt authorizes switching to the approved session."""
     reason=' '.join(str(play.get('reason','')).casefold().strip('.! ').split())
-    if play.get('status')=='LOGIN_REQUIRED' and reason in ('sign in','please sign in','please sign in to continue','sign in to continue','ログインしてください','请先登录','请登录'):
+    if play.get('status')=='LOGIN_REQUIRED' and reason in (
+            'sign in','please sign in','please sign in to continue','sign in to continue',
+            'sign in to watch this video','please sign in to watch this video',
+            'ログインしてください','続行するにはログインしてください','请先登录','请登录','请登录后继续','請登入','請先登入'):
         return 'YOUTUBE_RSS_SIGN_IN_REQUIRED'
+    return 'YOUTUBE_DOWNLOAD_ACCESS_RESTRICTED'
+
+
+PLAYER_STATES = frozenset(('OK','LOGIN_REQUIRED','UNPLAYABLE','ERROR','LIVE_STREAM_OFFLINE',
+                           'AGE_CHECK_REQUIRED','CONTENT_CHECK_REQUIRED','VIDEO_UNAVAILABLE'))
+ACCESS_FAILURES = frozenset(('YOUTUBE_DOWNLOAD_ACCESS_RESTRICTED','YOUTUBE_PLAYER_CHALLENGE','YOUTUBE_RSS_PLAYER_ACCESS_REQUIRED',
+                             'YOUTUBE_RSS_WATCH_HTTP_401','YOUTUBE_RSS_WATCH_HTTP_403',
+                             'YOUTUBE_RSS_WATCH_HTTP_429','YOUTUBE_DOWNLOAD_RATE_LIMITED'))
+ITEM_FAILURES = frozenset(('YOUTUBE_RSS_ITEM_PRIVATE','YOUTUBE_RSS_ITEM_MEMBERS_ONLY',
+                           'YOUTUBE_RSS_ITEM_REGION','YOUTUBE_RSS_ITEM_AGE','YOUTUBE_RSS_ITEM_UNAVAILABLE',
+                           'YOUTUBE_RSS_ITEM_UNPLAYABLE','YOUTUBE_RSS_PLAYER_UNKNOWN',
+                           'YOUTUBE_RSS_NOT_PUBLIC'))
+
+
+def player_decision(play):
+    """Classify without returning page text. Never switch identities on ambiguous prompts."""
+    if not isinstance(play,dict):
+        return 'YOUTUBE_RSS_PLAYER_UNKNOWN'
+    status=play.get('status')
+    messages=play.get('messages') or []
+    if not isinstance(messages,list):
+        messages=[messages]
+    text=' '.join(str(item) for item in [play.get('reason',''),*messages,play.get('errorScreen') or ''])
+    text=' '.join(text.casefold().replace('’',"'").split())
+    def contains(*phrases):
+        return any(phrase in text for phrase in phrases)
+    if contains('captcha','not a bot','robot','bot check','verify you are human','verify that you are human',
+                "confirm you're human",'unusual traffic','automated queries','机器人','機器人','ロボット',
+                '不審なトラフィック','异常流量','人机验证'):
+        return 'YOUTUBE_PLAYER_CHALLENGE'
+    if contains('too many requests','rate limit','请求过于频繁','リクエストが多すぎ'):
+        return 'YOUTUBE_DOWNLOAD_RATE_LIMITED'
+    if contains('access denied','access blocked','access restricted','account suspended','account has been disabled',
+                'verify your identity','confirm your identity','account is suspended',
+                "verify it's you","confirm it's you",'unusual activity','无法访问此服务','验证您的身份','本人確認'):
+        return 'YOUTUBE_DOWNLOAD_ACCESS_RESTRICTED'
+    if status=='AGE_CHECK_REQUIRED' or contains('confirm your age','age-restricted','age restricted',
+                                               '年龄限制','年齡限制','年齢制限'):
+        return 'YOUTUBE_RSS_ITEM_AGE'
+    if contains('private video','video is private','私人视频','私享视频','私人影片','非公開動画'):
+        return 'YOUTUBE_RSS_ITEM_PRIVATE'
+    if contains('members-only','members only','channel members','会员专享','會員專屬','メンバー限定'):
+        return 'YOUTUBE_RSS_ITEM_MEMBERS_ONLY'
+    if contains('in your country','in your region','所在的国家','所在地区','お住まいの国'):
+        return 'YOUTUBE_RSS_ITEM_REGION'
+    if contains('video unavailable','video is unavailable','video has been removed','copyright',
+                '此视频不可用','该视频已被移除','動画は利用できません','著作権'):
+        return 'YOUTUBE_RSS_ITEM_UNAVAILABLE'
+    if status=='LOGIN_REQUIRED':
+        if player_error(play)=='YOUTUBE_RSS_SIGN_IN_REQUIRED':
+            return 'YOUTUBE_RSS_SIGN_IN_REQUIRED'
+        return 'YOUTUBE_RSS_PLAYER_UNKNOWN'
+    if status in ('UNPLAYABLE','VIDEO_UNAVAILABLE','CONTENT_CHECK_REQUIRED'):
+        return 'YOUTUBE_RSS_ITEM_UNPLAYABLE'
+    return 'YOUTUBE_RSS_PLAYER_UNKNOWN'
+
+
+def gate_code(code):
+    if code not in ACCESS_FAILURES:
+        return None
+    if code in ('YOUTUBE_RSS_WATCH_HTTP_429','YOUTUBE_DOWNLOAD_RATE_LIMITED'):
+        return 'YOUTUBE_DOWNLOAD_RATE_LIMITED'
     return 'YOUTUBE_DOWNLOAD_ACCESS_RESTRICTED'
 
 
@@ -108,7 +173,11 @@ def observe(atom,feed_sha,*,session_headers=None):
     conn=None
     try:
         conn,response=open_request('https://www.youtube.com/watch?v='+ident,['www.youtube.com'],headers=session_headers)
-        require(response.status==200,'YOUTUBE_RSS_WATCH_HTTP_'+str(response.status))
+        if response.status!=200:
+            error=HubError('YOUTUBE_RSS_WATCH_HTTP_'+str(response.status),review=True)
+            if response.status==429:
+                error.retry_after=response.getheader('Retry-After') if hasattr(response,'getheader') else None
+            raise error
         page=response.read(MAX_PAGE+1)
         require(len(page)<=MAX_PAGE)
         text=page.decode('utf8')
@@ -119,7 +188,9 @@ def observe(atom,feed_sha,*,session_headers=None):
         if status=='LIVE_STREAM_OFFLINE':
             return 'upcoming',None
         if status!='OK':
-            raise HubError(player_error(data.get('playabilityStatus',{})), review=True)
+            error=HubError(player_decision(data['playabilityStatus']),review=True)
+            error.player_status=status if isinstance(status,str) and status in PLAYER_STATES else 'UNKNOWN'
+            raise error
         v=data['videoDetails']
         m=data['microformat']['playerMicroformatRenderer']
         require(v['videoId']==ident and v['channelId']==m['externalChannelId']==CHISE)
@@ -179,12 +250,20 @@ def refresh(raw):
             state,updated=observe(p['atom'],p['feed_sha256'],session_headers=headers)
         except HubError as exc:
             budget.finish(call,'error',exc.code)
-            if exc.code in ('YOUTUBE_RSS_SIGN_IN_REQUIRED','YOUTUBE_DOWNLOAD_ACCESS_RESTRICTED','YOUTUBE_RSS_PLAYER_ACCESS_REQUIRED','YOUTUBE_RSS_WATCH_HTTP_401','YOUTUBE_RSS_WATCH_HTTP_403','YOUTUBE_RSS_WATCH_HTTP_429'):
-                gate.trip('YOUTUBE_DOWNLOAD_RATE_LIMITED' if exc.code.endswith('_429') else 'YOUTUBE_DOWNLOAD_ACCESS_RESTRICTED',None)
+            if exc.code=='YOUTUBE_RSS_SIGN_IN_REQUIRED':
+                gate.trip('YOUTUBE_SESSION_AUTH_EXPIRED',None)
+            elif gate_code(exc.code):
+                gate.trip(gate_code(exc.code),None,retry_after=exc.retry_after or None)
             raise
         else:
             budget.finish(call,'done')
     else:
-        state,updated=observe(p['atom'],p['feed_sha256'])
+        try:
+            state,updated=observe(p['atom'],p['feed_sha256'])
+        except HubError as exc:
+            if os.environ.get('HUB_RSS_TRACK_POLICY')=='chise-v2' and gate_code(exc.code):
+                from services.hub.youtube_access import AcquisitionAccess
+                AcquisitionAccess(Settings.load(),store).trip(gate_code(exc.code),None,retry_after=exc.retry_after or None)
+            raise
     require(state=='ended','YOUTUBE_RSS_REPLAY_NO_LONGER_VERIFIED')
     return updated

@@ -207,6 +207,17 @@ class ReplayPartsRetentionV5:
         for output in context['delivery']['outputs']:selected[output['file']]={k:output[k] for k in ('file','bytes','sha256')}
         area=self.root/'media'/source['job_id']/'youtube-whole-v4';expected={str(area/'original.mp4')}
         if context['delivery']['processing_model']=='lossless_segmented_v4':expected|={str(area/'parts-v4'/f'part-{i:03d}.mp4') for i in range(len(rows))}
+        from .rolling_replay import MODEL, remaining_files, raw_paths
+        if context['delivery']['processing_model']==MODEL:
+            selected={t['file']:{k:t[k] for k in ('file','bytes','sha256')} for t in remaining_files(context)}
+            expected={str(x) for x in raw_paths(area,context['plan'])}
+            expected.add(str(area/'parts-v4'/f'part-{len(rows)-1:03d}.mp4'))
+            for part in context['delivery']['outputs'][:-1]:
+                ident=source['job_id']+':'+str(part['index'])
+                released=self.store.query("SELECT outcome FROM audit WHERE action='rolling_release_done_v1' AND target=?",(ident,))
+                if (os.path.lexists(part['file']) or len(released)!=1 or json.loads(released[0]['outcome'])!=dict(
+                        output=part,parent=group_id,manifest_sha256=context['manifest']['sha256'])):
+                    fail('ROLLING_RELEASE_CONFLICT')
         if set(selected)!=expected or len(selected)>33:fail('REPLAY_PART_RETENTION_EXACT_MEDIA_REQUIRED')
         if candidates is not None and [{k:v[k] for k in ('file','bytes','sha256')} for v in candidates]!=list(selected.values()):fail('REPLAY_PART_RETENTION_PLAN_CHANGED')
         allowed={group_id,source['job_id']};children=[];publications=[]

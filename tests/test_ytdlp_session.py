@@ -25,6 +25,63 @@ CDN = 'https://rr1---owned.googlevideo.com/videoplayback?expire=1'
 SDK_AUTH = 'SAPISIDHASH 1_' + '0' * 40
 
 
+def test_private_helper_inherits_enforcement_only(tmp_path, monkeypatch):
+    key = 'HUB_YOUTUBE_ACCOUNT_PIN_REQUIRED'
+    monkeypatch.delenv('HUB_CONFIG', raising=False)
+    monkeypatch.delenv(key, raising=False)
+    assert key not in replay.private_environment(tmp_path)
+    monkeypatch.setenv(key, '1')
+    monkeypatch.setenv('YOUTUBE_API_KEY','synthetic')
+    monkeypatch.setenv('HTTPS_PROXY','synthetic')
+    child = replay.private_environment(tmp_path)
+    assert child[key]=='1' and 'YOUTUBE_API_KEY' not in child and 'HTTPS_PROXY' not in child
+    monkeypatch.setenv(key, '0')
+    with pytest.raises(HubError):
+        replay.private_environment(tmp_path)
+
+
+@pytest.mark.parametrize('case', ['ok','wrong_id','wrong_pin','different_session','extra','web_extra',
+                                  'primary','cache','preview','stale','default','v1','disabled'])
+def test_enrolled_web_only_session(tmp_path, monkeypatch, case):
+    monkeypatch.setenv('HUB_YOUTUBE_ACCOUNT_PIN_REQUIRED', '0' if case=='disabled' else '1')
+    root = tmp_path.resolve()
+    profile = root/'profile'
+    slot = profile/'Profile 1'
+    slot.mkdir(parents=True)
+    (root/'config').mkdir()
+    account, other, stamp = '1'*21, '2'*21, '13400000000000000'
+    def sha(data):
+        return hashlib.sha256(data.encode()).hexdigest()
+    pin = dict(version=2, slot=slot.name,
+               account_sha256=sha('lighthouse:youtube-download-account:v1:'+account),
+               web_session_sha256=sha('lighthouse:youtube-web:v2:Profile 1:'+account+':'+stamp))
+    times={account:stamp}
+    accounts=[dict(gaia=account,account_id=account)]
+    if case=='extra':accounts.append(dict(gaia=other))
+    if case=='web_extra':times[other]=stamp
+    if case=='wrong_id':accounts[0]['account_id']=other
+    if case=='wrong_pin':pin['account_sha256']='0'*64
+    if case=='different_session':times[account]=str(int(stamp)+1)
+    if case=='v1':
+        pin['version']=1
+        del pin['web_session_sha256']
+    prefs=dict(account_info=accounts,google=dict(services=dict(account_id=other if case=='primary' else '')),
+               signin=dict(account_preview_preference=dict(gaia_id=other if case=='preview' else account),
+                           account_preview_data_last_fetch_accounts=[] if case=='stale' else [account],
+                           web_signin_accounts_start_time_dict=times))
+    state=dict(profile=dict(last_used='Default' if case=='default' else slot.name,
+                           info_cache={slot.name:dict(gaia_id=other if case=='cache' else '')}))
+    for path,data in [(slot/'Preferences',prefs),(profile/'Local State',state),
+                      (root/'config'/replay._IDENTITY_PIN,pin)]:
+        path.write_text(json.dumps(data),encoding='utf8')
+    if case=='ok':
+        assert replay._pinned_browser_slot(SimpleNamespace(root=root),profile)==slot
+    else:
+        with pytest.raises(HubError) as err:
+            replay._pinned_browser_slot(SimpleNamespace(root=root),profile)
+        assert err.value.code=='YOUTUBE_SESSION_ACCOUNT_PIN_MISMATCH'
+
+
 @pytest.mark.parametrize('scenario', ('dedicated', 'changed', 'multiple', 'foreign_cache', 'missing_pin', 'default'))
 def test_download_account_pin_stops_before_cookie_loading(tmp_path, monkeypatch, scenario):
     monkeypatch.setenv('HUB_YOUTUBE_ACCOUNT_PIN_REQUIRED', '1')

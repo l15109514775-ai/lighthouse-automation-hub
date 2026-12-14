@@ -86,7 +86,11 @@ def _pinned_browser_slot(settings, profile):
         if required not in (None, '1'):
             raise ValueError()
         pin = _private_json(pin_path, 2048)
-        if (set(pin) != {'version', 'slot', 'account_sha256'} or pin['version'] != 1
+        version = pin['version']
+        fields = {'version', 'slot', 'account_sha256'}
+        if version == 2:
+            fields.add('web_session_sha256')
+        if (type(version) is not int or version not in (1, 2) or set(pin) != fields
                 or not re.fullmatch(r'Profile [1-9][0-9]{0,2}', pin['slot'])
                 or not re.fullmatch(r'[0-9a-f]{64}', pin['account_sha256'])):
             raise ValueError()
@@ -100,11 +104,31 @@ def _pinned_browser_slot(settings, profile):
             raise ValueError()
         account = accounts[0].get('gaia') or accounts[0].get('gaia_id')
         if (not isinstance(account, str) or not re.fullmatch(r'[0-9]{10,30}', account)
-                or prefs['google']['services']['account_id'] != account
-                or state['profile']['info_cache'][pin['slot']]['gaia_id'] != account
                 or hashlib.sha256(('lighthouse:youtube-download-account:v1:' + account).encode('ascii')).hexdigest()
                 != pin['account_sha256']):
             raise ValueError()
+        cached = state['profile']['info_cache'][pin['slot']]
+        if version == 1:
+            if (prefs['google']['services']['account_id'] != account
+                    or cached['gaia_id'] != account):
+                raise ValueError()
+        else:
+            # Explicit web-only enrollment. Never infer it from a v1 mismatch.
+            signin = prefs['signin']
+            times = signin['web_signin_accounts_start_time_dict']
+            if (required != '1' or state['profile']['last_used'] != pin['slot']
+                    or accounts[0]['account_id'] != account
+                    or accounts[0].get('gaia_id', account) != account
+                    or prefs.get('google', {}).get('services', {}).get('account_id') not in (None, '')
+                    or cached.get('gaia_id') not in (None, '')
+                    or signin['account_preview_preference']['gaia_id'] != account
+                    or signin['account_preview_data_last_fetch_accounts'] != [account]
+                    or not isinstance(times, dict) or list(times) != [account]
+                    or not re.fullmatch(r'[1-9][0-9]{15,17}', times[account])):
+                raise ValueError()
+            session = 'lighthouse:youtube-web:v2:' + pin['slot'] + ':' + account + ':' + times[account]
+            if hashlib.sha256(session.encode('ascii')).hexdigest() != pin['web_session_sha256']:
+                raise ValueError()
         return slot
     except (OSError, KeyError, TypeError, ValueError, AttributeError):
         # Neither the account identifier nor the profile contents may enter logs.
@@ -266,6 +290,11 @@ def player_access_guard(response):
 
 def private_environment(root):
     env = {k: os.environ[k] for k in ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL') if k in os.environ}
+    pin_required = os.environ.get('HUB_YOUTUBE_ACCOUNT_PIN_REQUIRED')
+    if pin_required is not None:
+        if pin_required != '1':
+            raise HubError('YOUTUBE_SESSION_ACCOUNT_PIN_MISMATCH', review=True)
+        env['HUB_YOUTUBE_ACCOUNT_PIN_REQUIRED'] = '1'
     env.update(HUB_ROOT=str(root), PYTHONNOUSERSITE='1', YTDLP_NO_PLUGINS='1',
                HOME='/tmp/lighthouse-ytdlp', XDG_CONFIG_HOME='/tmp/lighthouse-ytdlp', XDG_CACHE_HOME='/tmp/lighthouse-ytdlp')
     # The parent may use a dedicated video configuration. Keep that selection

@@ -99,6 +99,16 @@ def closed(f):
     assert not f.db.query("SELECT 1 FROM audit WHERE action='rss_dual_track_admitted_v2'")
 
 
+def test_unrelated_item_hold_cannot_block_owner_grant(pending):
+    f=pending
+    with f.db.transaction() as db:
+        db.execute("INSERT INTO replay_rss_candidates_v1 VALUES(?,?,?,'held',0,?)",
+                   ('otherSRC123','{}','e'*64,'YOUTUBE_RSS_ITEM_PRIVATE'))
+    assert ops.main(dict(f.req,mode='check'))['ok']
+    assert f.calls==0
+    closed(f)
+
+
 def test_dry_run_and_atomic_success(pending):
     f=pending
     dry=ops.main(dict(f.req,mode='check'))
@@ -246,18 +256,19 @@ def test_disk_guard_keeps_unconsumed_approval(pending,monkeypatch):
     closed(f)
 
 
-def test_verified_plan_shortfall_is_audited_once(pending,monkeypatch):
+@pytest.mark.parametrize('duration',[120,120.0,120.5])
+def test_verified_plan_shortfall_is_audited_once(pending,monkeypatch,duration):
     f=pending
     from services.hub.replay_multipart_v4 import _assemble
     from services.hub.youtube_highest_plan_v2 import OUTPUT_ALLOWANCE_BYTES
     size=2_000_000_000
     basis=dict(video_id=f.vid,channel_id=CHISE,source_bytes=size,
-               planned_output_max_bytes=size+OUTPUT_ALLOWANCE_BYTES,duration=120,
+               planned_output_max_bytes=size+OUTPUT_ALLOWANCE_BYTES,duration=duration,
                source_actual_start_time=utc(f.at-7200),source_actual_end_time=utc(f.at-7080))
     required=_assemble(basis,f.whole)['whole_budget']['required_free_bytes']
     free=required-1
     def valid(attempt):
-        return dict(f.fake(attempt),required_free_bytes=required,source_bytes=size,duration=120)
+        return dict(f.fake(attempt),required_free_bytes=required,source_bytes=size,duration=duration)
     monkeypatch.setattr(ops,'_probe',valid)
     monkeypatch.setattr(ops.shutil,'disk_usage',lambda *_:SimpleNamespace(free=free))
     result=ops.main(f.req)
@@ -272,6 +283,17 @@ def test_verified_plan_shortfall_is_audited_once(pending,monkeypatch):
     assert f.db.query('SELECT state FROM youtube_videos')==[{'state':'ended'}]
     assert not f.db.query('SELECT 1 FROM jobs')
     assert not f.db.query('SELECT 1 FROM replay_fifo_dispatches_v4')
+
+
+@pytest.mark.parametrize('seconds',[False,True,'120',None,0,-1,float('nan'),float('inf'),10**20])
+def test_capacity_rejects_invalid_duration(pending,monkeypatch,seconds):
+    def invalid(attempt):
+        return dict(pending.fake(attempt),source_bytes=2_000_000_000,duration=seconds)
+    monkeypatch.setattr(ops,'_probe',invalid)
+    monkeypatch.setattr(ops.shutil,'disk_usage',lambda *_:SimpleNamespace(free=18*10**9))
+    result=ops.main(pending.req)
+    assert result['code']=='OPS_YT_INVALID_CAPACITY' and not result['resumed']
+    closed(pending)
 
 
 def test_verified_plan_exact_fit_is_accepted(pending,monkeypatch):

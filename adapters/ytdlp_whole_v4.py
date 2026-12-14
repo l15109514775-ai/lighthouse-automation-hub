@@ -46,7 +46,7 @@ def _metadata_temporary_limit(name):
 
 
 def needed_disk(area,binding):
-    budget=binding['source_plan']['required_working_bytes'];used=0;count=0;counted=set()
+    budget=(binding.get('direct_replay') or {}).get('working_bytes',binding['source_plan']['required_working_bytes']);used=0;count=0;counted=set()
     for file in area.rglob('*'):
         count+=1
         if count>256 or file.resolve()!=file:raise HubError('YOUTUBE_WHOLE_WORKSPACE_INVALID',review=True)
@@ -185,7 +185,21 @@ class WholeReplayDownloader(engine.HighestReplayDownloader):
         super().__init__(settings);self.maintenance=WholeMaintenance(settings,self.store)
     def folder(self,ident):return folder(self.settings,ident)
     def validate_quality(self,video,audio,binding):return validate_quality(video,audio,binding)
+    def acquire(self,job,binding,*,check):
+        if binding.get('direct_replay'):
+            area=self.folder(job['job_id'])
+            output=area/'download-result.json'
+            if (area/'verified.json').exists():
+                check()
+                if output.is_symlink() or not output.is_file() or output.stat().st_size>262144:
+                    raise HubError('ROLLING_SOURCE_RECEIPT_REQUIRED',review=True)
+                result=engine.read_download_record(output,'ROLLING_SOURCE_RECEIPT_REQUIRED')
+                return self._finalize(job,binding,area,result,check)
+        return super().acquire(job,binding,check=check)
     def _finalize(self,job,binding,area,result,check):
+        if binding.get('direct_replay'):
+            from services.hub.rolling_replay import prepare
+            return prepare(self.settings,self.store,job,binding,area,result,check)
         self.MAX_PACKET_COUNT=binding['planning_policy']['max_total_packets'];self.PACKET_TIMEOUT=binding['planning_policy']['max_processing_seconds']
         return super()._finalize(job,binding,area,result,check)
 

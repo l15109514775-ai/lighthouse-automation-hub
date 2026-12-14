@@ -153,10 +153,15 @@ def verified_delivery(settings,store,download_job_id,*,check=lambda:None,verify_
                 abs(asset['duration']-plan['duration'])>2):
             raise ValueError()
         root=settings.root;area=root/'media'/source['job_id']/'youtube-whole-v4'
-        if Path(asset['file'])!=area/'original.mp4':raise ValueError()
+        from .rolling_replay import MODEL,check_asset,spec_for,stream_match
+        direct=spec_for(source['payload'])
+        if direct:
+            if binding.get('direct_replay')!=direct or summary['processing_model']!=MODEL:raise ValueError()
+            check_asset(area,asset,plan,check,deep=verify_all)
+        elif Path(asset['file'])!=area/'original.mp4':raise ValueError()
         receipt,receipt_ref=document(root,area/'verified.json',262144,check)
         if (receipt['version']!=DOWNLOAD_VERSION or receipt['binding_sha256']!=digest(binding) or receipt['source_asset']!=asset or
-                receipt['receipt']!=state['receipt'] or receipt['receipt'].get('source_to_merged_packet_coverage_verified') is not True or
+                receipt['receipt']!=state['receipt'] or receipt['receipt'].get('source_to_parts_packet_coverage_verified' if direct else 'source_to_merged_packet_coverage_verified') is not True or
                 receipt['receipt']['source_plan']!=transfer or receipt['receipt']['source_stream_config']!=asset['stream_config'] or
                 any(receipt.get(k) is not False for k in ('human_review','publication_authorized','creator_original_bytes_verified'))):raise ValueError()
         delivery,manifest_ref=document(root,area/'delivery-v5/manifest.json',2_000_000,check)
@@ -171,6 +176,10 @@ def verified_delivery(settings,store,download_job_id,*,check=lambda:None,verify_
         if not 1<=len(outputs)<=32 or len(delivery['output_packet_coverage'])!=len(outputs):raise ValueError()
         if model=='single_whole_passthrough_v5':
             if not fits or len(outputs)!=1 or state['state']!='single_output_verified_v5':raise ValueError()
+        elif direct and model==MODEL:
+            if (fits or state['state']!='parts_verified' or len(outputs)!=direct['parts'] or
+                    receipt['receipt'].get('track_set_sha256')!=asset['sha256'] or delivery['source']!=asset):
+                raise ValueError()
         elif model=='lossless_segmented_v4':
             if fits or state['state']!='parts_verified':raise ValueError()
         else:raise ValueError()
@@ -188,11 +197,15 @@ def verified_delivery(settings,store,download_job_id,*,check=lambda:None,verify_
                         packets['packet_after'][kind]['packets']<combined[kind]['packets'] or
                         not re.fullmatch('[a-f0-9]{64}',packets['packet_after'][kind]['chain']) for kind in ('audio','video'))):raise ValueError()
             combined=packets['packet_after']
-            if verify_all or verify_index==index:
+            if direct and (output['bytes']>direct['cap'] or output['duration']>direct['max_seconds'] or
+                           any(packets['packet_after'][k]['packets']<=packets['packet_before'][k]['packets'] for k in ('audio','video'))):
+                raise ValueError()
+            if (verify_all and not direct) or verify_index==index:
                 current,_=read_checked(root,expected,maximum=MAX_SINGLE_BYTES,check=check,collect=False)
                 details=inspect_media(expected,include_frame_rates=True,check=check)
                 if (current['sha256']!=output['sha256'] or current['bytes']!=output['bytes'] or abs(details['duration']-output['duration'])>.05 or
-                        details['stream_config']!=asset['stream_config']):raise ValueError()
+                        (not stream_match(details['stream_config'],asset['stream_config']) if direct else
+                         details['stream_config']!=asset['stream_config'])):raise ValueError()
                 validate_quality(details['stream_config']['video'],details['stream_config']['audio'],binding)
         if combined!=asset['packet_evidence']:raise ValueError()
         if any(type(combined[k]['packets']) is not int or not 0<combined[k]['packets']<=64_000_000 for k in ('audio','video')):raise ValueError()
@@ -215,7 +228,8 @@ def verified_delivery(settings,store,download_job_id,*,check=lambda:None,verify_
                     row['external_publish_id'] is not None):raise ValueError()
         if abs(sum(o['duration'] for o in outputs)-asset['duration'])>2:raise ValueError()
         if model=='single_whole_passthrough_v5' and any(outputs[0][k]!=asset[k] for k in ('file','bytes','sha256','duration')):raise ValueError()
-        if verify_all and model!='single_whole_passthrough_v5':
+        if direct and (proof['version']!=MODEL or proof['tracks']!=asset['tracks']):raise ValueError()
+        if verify_all and not direct and model!='single_whole_passthrough_v5':
             current,_=read_checked(root,area/'original.mp4',maximum=32*MAX_SINGLE_BYTES,check=check,collect=False)
             if current['sha256']!=asset['sha256'] or current['bytes']!=asset['bytes']:raise ValueError()
         return {'source':source,'state':state,'asset':asset,'plan':plan,'delivery':delivery,'manifest':manifest_ref,'receipt':receipt_ref}
@@ -987,8 +1001,9 @@ class ReplayPartGroupsV5:
             if coverage!=state['public_coverage']:fail('REPLAY_PART_COVERAGE_CHANGED')
             public.append(coverage)
         if self.store.get(parent_job_id)['payload']!=parent['payload']:fail('REPLAY_PART_GROUP_INPUT_CHANGED')
-        files={context['asset']['file']:{k:context['asset'][k] for k in ('file','bytes','sha256')}}
-        for output in context['delivery']['outputs']:files[output['file']]={k:output[k] for k in ('file','bytes','sha256')}
+        from .rolling_replay import MODEL,remaining_files
+        keep=remaining_files(context) if context['delivery']['processing_model']==MODEL else [context['asset'],*context['delivery']['outputs']]
+        files={item['file']:{k:item[k] for k in ('file','bytes','sha256')} for item in keep}
         return {'version':'replay-whole-parts-retention-input-v5','parent_job_id':parent_job_id,'source_id':parent['source_id'],
             'target_site_uid':parent['payload']['site_uid'],'download_job_id':parent['payload']['download_job_id'],
             'delivery_manifest':context['manifest'],'source_packet_evidence':context['asset']['packet_evidence'],

@@ -33,6 +33,17 @@ def enable(owned, monkeypatch):
     return db
 
 
+def test_per_item_hold_does_not_describe_a_global_stop(owned,monkeypatch):
+    db=enable(owned,monkeypatch)
+    db.execute('INSERT INTO replay_rss_candidates_v1 VALUES(?,?,?,?,?)',
+               (SOURCE,'{}','held','YOUTUBE_RSS_ITEM_PRIVATE',NOW))
+    raw=collect(owned)
+    issues=reader.current_incidents(raw)
+    item=next(i for i in issues if i['scope']=='rss_candidate')
+    assert '私密' in item['summary'] and '只挂起当前视频' in item['summary']
+    assert not any(i['scope']=='acquisition' for i in issues)
+
+
 def test_tick_is_not_a_success_receipt_and_held_time_is_not_due_time(owned,monkeypatch):
     db=enable(owned,monkeypatch)
     db.execute("UPDATE source_polls SET checked_at=?,last_success_at=?,error_code='YOUTUBE_FEED_SERVER_ERROR',next_check_at=?",

@@ -212,7 +212,8 @@ class _Attempt:
             seconds=state.get('duration')
             policy=self.download['_planning']
             require(type(size) is int and 0<size<required and
-                    type(seconds) is int and 0<seconds<=policy['max_part_seconds']*policy['max_parts'],
+                    type(seconds) in (int,float) and 0<seconds<=policy['max_part_seconds']*policy['max_parts']
+                    and math.isfinite(seconds),
                     'OPS_YT_INVALID_CAPACITY')
             from .replay_multipart_v4 import _assemble
             from .youtube_highest_plan_v2 import OUTPUT_ALLOWANCE_BYTES
@@ -300,8 +301,15 @@ class _Attempt:
         require(gate['paused']==1 and gate['revision']==self.revision and gate['error_code']==REASON,
                 'OPS_YT_GATE_CHANGED')
         self._origin(db,gate)
-        rows = db.execute("""SELECT * FROM replay_rss_candidates_v1 WHERE state IN ('held','pending')
-                OR state LIKE 'checking_%' OR state LIKE 'pending_%' LIMIT 2""").fetchall()
+        # Unrelated items explicitly held by the discovery classifier do not
+        # invalidate a scoped approval. Other pauses and active checks still do.
+        from adapters.youtube_rss_replay import ITEM_FAILURES
+        codes=sorted(ITEM_FAILURES)
+        marks=','.join('?' for _ in codes)
+        rows = db.execute(f"""SELECT * FROM replay_rss_candidates_v1 WHERE
+                (state='held' AND (video_id=? OR error_code IS NULL OR error_code NOT IN ({marks})))
+                OR state='pending' OR state LIKE 'checking_%' OR state LIKE 'pending_%' LIMIT 2""",
+                (self.video,*codes)).fetchall()
         require(len(rows)==1 and rows[0]['video_id']==self.video and rows[0]['state']=='held'
                 and rows[0]['error_code']==REASON and rows[0]['feed_sha']==self.req['feed_sha'],
                 'OPS_YT_CANDIDATE_CHANGED')
@@ -436,6 +444,19 @@ def main(request):
         if attempt and attempt.next_eligible:
             result['next_eligible_at']=attempt.next_eligible
         if consumed:
+            # Never log raw player messages, account data or signed URLs.
+            state=getattr(sys.modules.get('adapters.rss_track_probe_v2'),'state',{})
+            if isinstance(state,dict) and state.get('job_id')==attempt.probe_id:
+                from adapters.youtube_rss_replay import PLAYER_STATES
+                if state.get('stage') in ('admission','player','plan','video','audio','verified'):
+                    result['stage']=state['stage']
+                if isinstance(state.get('initial_status'),str) and state['initial_status'] in PLAYER_STATES:
+                    result['initial_status']=state['initial_status']
+                for key in ('human_verification','challenge_prompt'):
+                    if type(state.get(key)) is bool:
+                        result[key]=state[key]
+                if type(state.get('http_status')) is int and 100<=state['http_status']<=599:
+                    result['http_status']=state['http_status']
             try:
                 with attempt.store.transaction() as db:
                     result['provider_requests']=db.execute('SELECT count(*) FROM api_calls WHERE job_id=?',

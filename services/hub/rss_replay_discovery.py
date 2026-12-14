@@ -4,7 +4,7 @@ import uuid
 import json
 import time
 
-from adapters.youtube_rss_replay import CHISE, SOURCE, instant, observe
+from adapters.youtube_rss_replay import CHISE, SOURCE, instant, observe, gate_code, PLAYER_STATES
 from .db import encode
 from .errors import HubError
 
@@ -113,19 +113,23 @@ def collect(store, feed, since, *, max_attempts=4):
             break
         ident=candidate['video_id']
         error=None
+        player_status=None
+        retry_after=None
         try:
             state,raw=observe(json.loads(candidate['entry']),candidate['feed_sha'])
         except HubError as exc:
             error=exc.code
+            player_status=getattr(exc,'player_status',None)
+            retry_after=exc.retry_after or None
             state='retry' if exc.retryable else 'held'
             raw=None
-        restricted=qualified and error in ('YOUTUBE_DOWNLOAD_ACCESS_RESTRICTED','YOUTUBE_RSS_WATCH_HTTP_401',
-                                           'YOUTUBE_RSS_WATCH_HTTP_403','YOUTUBE_RSS_WATCH_HTTP_429')
+        watch_error=error
+        restricted=gate_code(error) if qualified else None
         if restricted:
             from .youtube_access import AcquisitionAccess
             from .config import Settings
             gate=AcquisitionAccess(Settings.load(),store)
-            gate.trip('YOUTUBE_DOWNLOAD_RATE_LIMITED' if error.endswith('_429') else 'YOUTUBE_DOWNLOAD_ACCESS_RESTRICTED',None)
+            gate.trip(restricted,None,retry_after=retry_after)
         with store.transaction() as db:
             current=db.execute('SELECT * FROM replay_rss_candidates_v1 WHERE video_id=?',(ident,)).fetchone()
             if not current or any(current[k]!=candidate[k] for k in ('state','next_check','entry','feed_sha')):
@@ -133,6 +137,8 @@ def collect(store, feed, since, *, max_attempts=4):
             delay=1800
             if db.execute('SELECT 1 FROM replay_fifo_v4 WHERE source_id=?',(ident,)).fetchone():
                 state='already_registered'
+            elif restricted:
+                state='held'
             elif error in PROCESSING_CODES or state=='retry':
                 state,delay=wait_processing(db,ident,error)
             elif qualified and (raw or error in ('YOUTUBE_RSS_SIGN_IN_REQUIRED','YOUTUBE_RSS_PUBLIC_DETAILS_INCOMPLETE')):
@@ -140,6 +146,12 @@ def collect(store, feed, since, *, max_attempts=4):
                 error='RSS_CHECK_ALREADY_CONSUMED' if state=='held' else None
             elif raw:
                 admit(db,ident,raw)
+            if watch_error:
+                status=player_status if isinstance(player_status,str) and player_status in PLAYER_STATES else 'UNKNOWN' if player_status else None
+                record(db,ident,'rss_watch_decision_v1',dict(stage='anonymous_watch',player_status=status,
+                    code=watch_error,decision=state,
+                    scope='acquisition' if restricted else 'candidate',gate=restricted,
+                    feed_sha=candidate['feed_sha']))
             db.execute('UPDATE replay_rss_candidates_v1 SET state=?,next_check=?,error_code=? WHERE video_id=?',
                        (state,time.time()+delay,error,ident))
         if error and state=='held':

@@ -96,7 +96,9 @@ class YouTubeWholeReplayDownload:
             whole=validate_whole_replay_plan(payload['whole_replay_plan'],p['_planning'],official_raw=payload['raw'])
             if payload['whole_replay_plan_sha256']!=digest(whole) or payload['fifo_v4']['plan_sha256']!=digest(whole):fail('YOUTUBE_WHOLE_PLAN_CHANGED')
             plan=transfer_plan(whole);duration=whole['duration']
-        return {'version':VERSION,'job_id':current['job_id'],'video_id':c['source_id'],'channel_id':c['channel_id'],
+        from .rolling_replay import spec_for
+        direct=None if self.METADATA_ONLY else spec_for(payload)
+        return {**({'direct_replay':direct} if direct else {}),'version':VERSION,'job_id':current['job_id'],'video_id':c['source_id'],'channel_id':c['channel_id'],
             'source_payload_sha256':digest(payload),'metadata_sha256':digest(source_payload['raw']),'duration':duration,
             'source_plan':plan,'planning_policy':p['_planning'],'policy_sha256':p['_sha256'],'fifo_policy_sha256':fp['_sha256'],
             **({} if self.METADATA_ONLY else {'whole_replay_plan':whole}),
@@ -190,6 +192,10 @@ class YouTubeWholeReplayDownload:
             if (not isinstance(marker,dict) or marker.get('state')!='consumed' or not old or old.get('state') not in reusable
                     or (old.get('source_asset') or {}).get('sha256')!=(marker.get('permit') or {}).get('source_sha256')):
                 fail('YOUTUBE_VERIFIED_LOCAL_RESUME_EVIDENCE_CHANGED')
+        if binding.get('direct_replay') and old and old.get('state')=='parts_verified':
+            from .rolling_replay import check_asset
+            check_asset(folder(self.settings,job['job_id']),old['source_asset'],binding['whole_replay_plan'],check,deep=True)
+            return current['result']
         if old and old.get('state') in reusable:
             asset=self.asset(old['source_asset'],binding);state=deepcopy(old)
         else:
@@ -209,6 +215,9 @@ class YouTubeWholeReplayDownload:
                     now=datetime.now(timezone.utc);due=(now+timedelta(days=1)).replace(hour=0,minute=0,second=5,microsecond=0)
                     raise HubError(exc.code,retryable=True,retry_after=due.timestamp()-time.time()) from None
                 raise
+            if binding.get('direct_replay'):
+                from .rolling_replay import process_receipt
+                return process_receipt(self.settings,self.store,job,binding,state,acquired,check)
             check();asset=self.asset(acquired['source_asset'],binding);receipt=acquired['receipt']
             if (acquired.get('version')!=VERSION or acquired.get('binding_sha256')!=digest(binding) or
                     any(acquired.get(k) is not False for k in ('human_review','publication_authorized','creator_original_bytes_verified')) or

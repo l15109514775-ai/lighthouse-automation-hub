@@ -203,8 +203,12 @@ def _apply(service, job, held):
     payload = revised['payload']
     payload['whole_replay_plan'] = fresh
     payload['whole_replay_plan_sha256'] = payload['fifo_v4']['plan_sha256'] = digest(fresh)
+    if 'direct_replay' in payload:
+        from .rolling_replay import strategy
+        payload['direct_replay']=strategy(fresh)
+        require(payload['direct_replay'] is not None)
     new_binding = service.resource_binding(revised)
-    reserve = fresh['whole_budget']['required_free_bytes']
+    reserve = (payload.get('direct_replay') or {}).get('free_bytes',fresh['whole_budget']['required_free_bytes'])
     require(shutil.disk_usage(area).free >= reserve)
     remaining = new_binding['source_plan']['max_http_requests'] - usage['requests']
     require(remaining > 0)
