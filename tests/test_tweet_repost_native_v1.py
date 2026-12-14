@@ -6,8 +6,8 @@ import pytest
 from services.hub.db import encode
 from services.hub.tweet_repost_check_v1 import validate_observation
 
-@pytest.mark.parametrize('scenario',['available','disabled','not_found','auth','wrong_uid','challenge','wrong_caption','denied','offscreen','cached_probe','after_challenge','final_only'])
-def test_readonly_native_repost_observation(scenario,tmp_path):
+@pytest.mark.parametrize(('scenario','number_only'),[(s,False) for s in ('available','disabled','not_found','auth','wrong_uid','challenge','wrong_caption','denied','offscreen','cached_probe','after_challenge','final_only')] + [('available',True),('disabled',True)])
+def test_readonly_native_repost_observation(scenario,number_only,tmp_path):
     root=Path(__file__).resolve().parents[1]
     env={k:os.environ[k] for k in ('PATH','SystemRoot','SYSTEMROOT','SystemDrive','SYSTEMDRIVE','LOCALAPPDATA','APPDATA','USERPROFILE','TEMP','TMP','HOME') if k in os.environ}
     env['PLAYWRIGHT_BROWSERS_PATH']=str(root/'compositor/runtime/browsers')
@@ -16,6 +16,9 @@ def test_readonly_native_repost_observation(scenario,tmp_path):
         'external_id':'1266077623570661433','url':'https://t.bilibili.com/1266077623570661433','source_id':'2117189314744590552',
         'source_url':'https://x.com/example-channel-b/status/2117189314744590552','caption':'Owned native translation https://x.com/example-channel-b/status/2117189314744590552',
         'submission_recorded_at':float(int(time.time())-600)}
+    if number_only:
+        from services.hub.tweet_caption import caption_header
+        spec['caption']=caption_header('Owned native account',spec['source_url'],spec['source_id'])
     spec['not_before']=spec['submission_recorded_at']+300;spec['caption_sha256']=hashlib.sha256(spec['caption'].encode()).hexdigest()
     request=tmp_path/'request.json';request.write_text(encode(spec),'utf-8')
     folder=tmp_path/'media'/spec['check_job_id']/'tweet-repost-check-v1'/spec['attempt_id']

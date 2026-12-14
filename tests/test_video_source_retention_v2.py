@@ -1,4 +1,5 @@
 """Owned SQLite/files, real FFmpeg and protocol observations; no live platform."""
+from conftest import inject_legacy_receipt
 from copy import deepcopy
 from datetime import datetime,timezone
 import hashlib
@@ -105,8 +106,8 @@ def test_unapproved_or_changed_source_never_becomes_disposable(owned,change):
         with f['store'].transaction() as db:db.execute("UPDATE jobs SET state='completed' WHERE job_id=?",(other,))
     else:
         with f['store'].transaction() as db:
-            if change=='wrong_uid':db.execute("UPDATE publications SET account_id='site_uid:999'")
-            elif change=='pending_publication':db.execute("UPDATE publications SET state='awaiting_moderation'")
+            if change=='wrong_uid':inject_legacy_receipt(db,"UPDATE publications SET account_id='site_uid:999'")
+            elif change=='pending_publication':inject_legacy_receipt(db,"UPDATE publications SET state='awaiting_moderation'")
             elif change=='active_source':db.execute("UPDATE jobs SET state='processing',lease_owner='owned-live' WHERE job_id=?",(f['source'],))
             elif change=='wrong_filename':
                 job=f['store'].get(f['id']);job['payload']['file']=str(f['file'].with_name('not-original.mp4'))
@@ -172,7 +173,7 @@ def public_fixture(f):
         db.execute('UPDATE jobs SET job_type=?,policy_version=?,payload=?,result=? WHERE job_id=?',
             (JOB_TYPE,POLICY,encode(binding),encode(job['result']),f['id']))
         db.execute('UPDATE jobs SET result=? WHERE job_id=?',(encode(source['result']),f['source']))
-        db.execute('UPDATE publications SET idempotency_key=?,kind=? WHERE job_id=?',(state['key'],KIND,f['id']))
+        inject_legacy_receipt(db,'UPDATE publications SET idempotency_key=?,kind=? WHERE job_id=?',(state['key'],KIND,f['id']))
     job=f['store'].get(f['id']);folder=f['settings'].root/'media'/f['id']/'replay-browser-highest-v2'/state['attempt_id']
     expected=expected_binding(job,binding,state)
     upload={**expected,'version':'replay-highest-native-upload-coverage-v2','file':str(new),'selected_filename':'original.mp4',

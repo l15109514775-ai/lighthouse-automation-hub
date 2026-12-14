@@ -18,6 +18,7 @@ import tomllib
 import uuid
 
 from adapters.media_tools import empty_evidence, inspect_media
+from adapters import youtube_rss_replay as rss
 from .db import encode
 from .errors import HubError
 from .locks import resource_guard
@@ -284,12 +285,12 @@ class ReplayPartVideoWeb(ReplayVideoWeb):
     def _source_scope(self,source,policy):
         try:
             raw=source['payload']['raw'];start=_timestamp(raw['liveStreamingDetails']['actualStartTime']);end=_timestamp(raw['liveStreamingDetails']['actualEndTime'])
-            if (raw['id']!=source['source_id'] or source['payload']['source_api']!='youtube-data-v3-official' or
+            if (raw['id']!=source['source_id'] or not rss.trusted(source['payload']['source_api'],raw) or
                     raw['snippet']['channelId']!=source['payload']['channel_id'] or source['payload']['channel_id'] not in CHANNELS or
                     raw['status']['privacyStatus']!='public' or not _timestamp(CUTOFF)<=start<=end<=time.time()+30 or
                     policy['source_scope']=='pilot_single' and policy['acceptance_video_ids']!=[source['source_id']]):raise ValueError()
             observed=self.store.query('SELECT * FROM youtube_videos WHERE video_id=?',(source['source_id'],))
-            if (len(observed)!=1 or observed[0]['state']!='ended' or observed[0]['source_api']!='youtube-data-v3-official' or
+            if (len(observed)!=1 or observed[0]['state']!='ended' or not rss.trusted(observed[0]['source_api'],json.loads(observed[0]['metadata'])) or
                     official_identity(json.loads(observed[0]['metadata']))!=official_identity(raw)):raise ValueError()
         except (ValueError,KeyError,TypeError,AttributeError):fail('REPLAY_PART_SOURCE_SCOPE_REQUIRED')
 

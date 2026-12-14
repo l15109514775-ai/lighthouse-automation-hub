@@ -1,9 +1,66 @@
 from pathlib import Path
 import hashlib
+import re
 import time
 from .db import encode
 from .errors import HubError, PublishRejected, PublishUnknown
 from .evidence import sha256_file
+from .locks import resource_guard
+
+
+# A receipt and its job are committed in separate transactions. Both the
+# scheduler and reconciler must find a terminal receipt left by a crash.
+PENDING_VIDEO_FROM = """ FROM publications p JOIN jobs j ON j.job_id=p.job_id
+    WHERE p.platform='bilibili' AND p.kind='video'
+    AND j.state!='completed'
+    AND p.source_platform=j.source_platform AND p.source_id=j.source_id
+    AND (j.external_publish_id IS NULL OR p.external_id IS NULL OR j.external_publish_id=p.external_id)
+    AND (p.state IN ('dispatching','unknown','awaiting_moderation','upload_pending')
+         OR (p.state IN ('completed','failed') AND p.external_id IS NOT NULL
+             AND j.state IN ('publish_unknown','awaiting_moderation','upload_pending')))"""
+
+
+def _check_job(job, current):
+    if not current or any(current[k]!=job[k] for k in ('source_platform','source_id','job_type','policy_version')):
+        raise HubError('PUBLICATION_BINDING_CHANGED',review=True)
+    if job.get('lease_owner') or current['lease_owner'] or current['state']=='processing':
+        if (not job.get('lease_owner') or current['lease_owner']!=job['lease_owner']
+                or current['state']!='processing' or current['attempts']!=job['attempts']
+                or (current['lease_until'] or 0)<=time.time()):
+            raise HubError('PUBLICATION_LEASE_LOST',review=True)
+    elif current['state']!='pending' or job['state']!='pending':
+        raise HubError('PUBLICATION_JOB_NOT_PENDING',review=True)
+    if current['external_publish_id'] is not None:
+        raise HubError('PUBLICATION_BINDING_CHANGED',review=True)
+
+
+def _valid_receipt(response,kind,*,lookup=False):
+    if not isinstance(response,dict):
+        return False
+    ident,url,state=response.get('external_id'),response.get('url'),response.get('state')
+    if not isinstance(ident,str) or not ident or ident.strip()!=ident:
+        return False
+    if url is not None and (not isinstance(url,str) or not url.startswith('https://')):
+        return False
+    if kind=='video' and (not re.fullmatch(r'BV[A-Za-z0-9]{10}',ident)
+                          or url not in (None,'https://www.bilibili.com/video/'+ident)):
+        return False
+    if lookup and state=='failed':
+        return response.get('error_code')=='BILIBILI_MODERATION_REJECTED'
+    return state in ('completed','awaiting_moderation','upload_pending') and response.get('error_code') is None
+
+
+def _replace_receipt(db,previous,state,external_id=None,url=None):
+    # Preserve any newer observation, including a platform receipt committed
+    # while the sender was waiting on HTTP. Never turn it back into a rejection.
+    changed=db.execute("""UPDATE publications SET state=?,external_id=?,external_url=COALESCE(?,external_url),updated_at=?
+        WHERE idempotency_key=? AND job_id=? AND platform=? AND source_platform=? AND source_id=?
+        AND account_id=? AND kind=? AND state=? AND updated_at=? AND external_id IS ? AND external_url IS ?""",
+        (state,external_id,url,time.time(),previous['idempotency_key'],previous['job_id'],previous['platform'],
+         previous['source_platform'],previous['source_id'],previous['account_id'],previous['kind'],
+         previous['state'],previous['updated_at'],previous['external_id'],previous['external_url'])).rowcount
+    if changed!=1:
+        raise PublishUnknown()
 
 
 class Publishing:
@@ -32,8 +89,7 @@ class Publishing:
             if kind=='video':
                 from .video_reviews import VideoReviews
                 current=self.store.get(job['job_id'])
-                if job.get('lease_owner') and (current['state']!='processing' or current.get('lease_owner')!=job['lease_owner']):
-                    raise HubError('PUBLICATION_LEASE_LOST',review=True)
+                _check_job(job,current)
                 VideoReviews(self.settings,self.store).verify_approval(current,artifact,account_id)
         revalidate()
         if self.adapter.account_identity() != account_id:
@@ -44,9 +100,33 @@ class Publishing:
         # Internal transport state machine; never exposed as an API or MCP tool.
         # Tests exercise this with an in-memory fake platform, without fabricating human reviews.
         key = hashlib.sha256(encode(['bilibili',job['source_platform'],job['source_id'],account_id,kind]).encode()).hexdigest()
-        known=self.store.query('SELECT state FROM publications WHERE idempotency_key=?',(key,))
-        if known and known[0]['state']!='rejected':
-            return self.reconcile(key)
+        # The private upload happens before the final dispatch reservation.
+        # Serialize it per business key without holding SQLite over network I/O.
+        with resource_guard(Path(self.store.path).parent/'locks'/'publication-dispatch'/key):
+            return self._dispatch_locked(key,job,artifact,account_id,kind,revalidate)
+
+    def _dispatch_locked(self,key,job,artifact,account_id,kind,revalidate):
+        identity=(key,job['job_id'],'bilibili',job['source_platform'],job['source_id'],account_id,kind)
+        match="""SELECT * FROM publications WHERE idempotency_key=?
+                 OR (platform,source_platform,source_id,account_id,kind)=(?,?,?,?,?)"""
+        params=(key,*identity[2:])
+        known=self.store.query(match,params)
+        if known:
+            row=known[0]
+            if len(known)!=1 or tuple(row[k] for k in ('idempotency_key','job_id','platform','source_platform',
+                                                      'source_id','account_id','kind'))!=identity:
+                raise HubError('PUBLICATION_BINDING_CHANGED',review=True)
+            if row['state']!='rejected':
+                return self.reconcile(key,expected=row)
+            if row['external_id'] is not None or row['external_url'] is not None:
+                raise PublishUnknown()
+            # Count dispatch reservations, including explicit rejections after
+            # restart. A legacy rejection without an audit entry counts as one.
+            attempts=self.store.query("""SELECT COUNT(*) n FROM audit
+                WHERE target=? AND action='publication_dispatch_reserved'""",(key,))[0]['n']
+            if max(1,attempts)>=self.settings.config.get('max_attempts',4):
+                raise HubError('PUBLICATION_REJECTION_LIMIT',review=True)
+        _check_job(job,self.store.get(job['job_id']))
         prepare=getattr(self.adapter,'prepare',None)
         if prepare is not None:
             prepare(key,artifact)
@@ -54,44 +134,56 @@ class Publishing:
         if revalidate is not None:
             revalidate()
         with self.store.transaction() as db:
-            previous = db.execute('SELECT * FROM publications WHERE idempotency_key=?', (key,)).fetchone()
-            if not previous:
+            _check_job(job,db.execute('SELECT * FROM jobs WHERE job_id=?',(job['job_id'],)).fetchone())
+            if known!=[dict(row) for row in db.execute(match,params)]:
+                raise PublishUnknown()
+            if not known:
                 db.execute('INSERT INTO publications VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                           (key,job['job_id'],'bilibili',job['source_platform'],job['source_id'],account_id,kind,
-                            'dispatching',None,None,time.time()))
-            elif previous['state']=='rejected' and not previous['external_id']:
-                # Only explicit proof of non-acceptance permits a fresh dispatch attempt.
-                db.execute("UPDATE publications SET state='dispatching',updated_at=? WHERE idempotency_key=?",(time.time(),key))
-                previous=None
-        if previous:
-            return self.reconcile(key)
+                           (*identity,'dispatching',None,None,time.time()))
+            else:
+                _replace_receipt(db,known[0],'dispatching')
+                if attempts==0:
+                    db.execute("""INSERT INTO audit(at,principal,action,target,outcome)
+                        VALUES(?,'worker','publication_dispatch_reserved',?,'legacy_rejection')""",(time.time(),key))
+            db.execute("""INSERT INTO audit(at,principal,action,target,outcome)
+                VALUES(?,'worker','publication_dispatch_reserved',?,'dispatching')""",(time.time(),key))
+            reservation=db.execute('SELECT * FROM publications WHERE idempotency_key=?',(key,)).fetchone()
+        def review_before_send():
+            revalidate()
+            _check_job(job,self.store.get(job['job_id']))
+            if self.store.query(match,params)!=[dict(reservation)]:
+                raise PublishUnknown()
         try:
             reviewed_send=getattr(self.adapter,'send_reviewed',None)
-            response = reviewed_send(key,artifact,revalidate) if reviewed_send and revalidate else self.adapter.send(key, artifact)
+            response = reviewed_send(key,artifact,review_before_send) if reviewed_send and revalidate else self.adapter.send(key, artifact)
+            if not _valid_receipt(response,kind):
+                raise PublishUnknown()
         except PublishRejected:
             with self.store.transaction() as db:
-                db.execute("UPDATE publications SET state='rejected',updated_at=? WHERE idempotency_key=?",(time.time(),key))
+                _replace_receipt(db,reservation,'rejected')
             raise
         except BaseException:
             with self.store.transaction() as db:
-                db.execute("UPDATE publications SET state='unknown',updated_at=? WHERE idempotency_key=?", (time.time(), key))
+                _replace_receipt(db,reservation,'unknown')
             raise PublishUnknown() from None
-        if response.get('state') not in ('awaiting_moderation','completed','upload_pending') or not response.get('external_id'):
-            with self.store.transaction() as db:
-                db.execute("UPDATE publications SET state='unknown',updated_at=? WHERE idempotency_key=?",(time.time(),key))
-            raise PublishUnknown()
         with self.store.transaction() as db:
-            db.execute('UPDATE publications SET state=?,external_id=?,external_url=?,updated_at=? WHERE idempotency_key=?',
-                       (response['state'],response['external_id'],response.get('url'),time.time(),key))
+            _replace_receipt(db,reservation,response['state'],response['external_id'],response.get('url'))
         return response
 
-    def reconcile(self, key):
+    def reconcile(self, key, *, expected=None):
         rows = self.store.query('SELECT * FROM publications WHERE idempotency_key=?', (key,))
         if not rows:
             raise HubError('PUBLICATION_NOT_FOUND', review=True)
         previous = rows[0]
+        if expected is not None and previous!=expected:
+            raise PublishUnknown()
         if previous['state'] == 'completed':
-            return {'state':'completed','external_id':previous['external_id'],'url':previous['external_url']}
+            response={'state':'completed','external_id':previous['external_id'],'url':previous['external_url']}
+            if not _valid_receipt(response,previous['kind']):
+                raise PublishUnknown()
+            return response
+        if previous['state'] not in ('dispatching','unknown','upload_pending','awaiting_moderation','failed'):
+            raise HubError('PUBLICATION_NOT_RECONCILABLE',review=True)
         try:
             response = self.adapter.lookup(key, previous['external_id'])
         except HubError:
@@ -99,12 +191,10 @@ class Publishing:
             raise
         except Exception:
             raise PublishUnknown() from None
-        if response.get('state') not in ('completed','awaiting_moderation','upload_pending','failed') or not response.get('external_id'):
+        if (not _valid_receipt(response,previous['kind'],lookup=True) or
+                previous['external_id'] not in (None, response['external_id'])):
             # Even not-found is not proof of absence after an asynchronous timeout.
             raise PublishUnknown()
-        if response['state']=='failed' and response.get('error_code')!='BILIBILI_MODERATION_REJECTED':
-            raise PublishUnknown()
         with self.store.transaction() as db:
-            db.execute('UPDATE publications SET state=?,external_id=?,external_url=?,updated_at=? WHERE idempotency_key=?',
-                       (response['state'],response['external_id'],response.get('url'),time.time(),key))
+            _replace_receipt(db,previous,response['state'],response['external_id'],response.get('url'))
         return response

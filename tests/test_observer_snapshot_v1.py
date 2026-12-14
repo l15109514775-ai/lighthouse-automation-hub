@@ -58,6 +58,27 @@ def collect(case,**kwargs):return observer.collect_snapshot(case['root'],case['d
 def current(snapshot,case):return next(j for j in snapshot['jobs'] if j['job_id']==case['current'])
 
 
+@pytest.mark.parametrize('offset,fresh',[(0.5,True),(1.1,False),(-119,True),(-120,False)])
+def test_file_progress_is_timed_after_read_without_retimestamping_database(owned,monkeypatch,offset,fresh):
+    # The writer runs while the collector is walking the job set.
+    live=[NOW]
+    original=observer.read_json
+    def progressing(path,*args,**kwargs):
+        data=original(path,*args,**kwargs)
+        if path==owned['progress_file']:
+            live[0]=NOW+1
+            return {**data,'checked_at':NOW+offset}
+        return data
+    monkeypatch.setattr(observer,'read_json',progressing)
+    monkeypatch.setattr(observer.time,'time',lambda:live[0])
+    snapshot=observer.collect_snapshot(owned['root'],owned['database'])
+    assert snapshot['generated_at']==NOW
+    p=current(snapshot,owned)['progress']
+    assert p['fresh'] is fresh
+    assert p['percent']==(50.0 if fresh else None)
+    assert p['reason']==(None if fresh else 'stale_progress')
+
+
 def test_projection_uses_current_revision_not_old_failure_or_prototype_and_has_no_secrets(owned,monkeypatch):
     import socket
     monkeypatch.setattr(socket,'create_connection',lambda *a,**k:pytest.fail('No network is permitted'))
@@ -129,12 +150,12 @@ def test_current_moderation_child_failure_is_visible_but_replaced_child_is_histo
 
 
 @pytest.mark.parametrize('url,expected',[
-    ('https://www.bilibili.com/video/BV15o4M6nEiC/','https://www.bilibili.com/video/BV15o4M6nEiC/'),
-    ('https://www.bilibili.com/video/BV15o4M6nEiC/?token=secret-value-never-export',None),
-    ('https://evil.invalid/video/BV15o4M6nEiC',None),
+    ('https://www.bilibili.com/video/BV1Test00002/','https://www.bilibili.com/video/BV1Test00002/'),
+    ('https://www.bilibili.com/video/BV1Test00002/?token=secret-value-never-export',None),
+    ('https://evil.invalid/video/BV1Test00002',None),
 ])
 def test_only_exact_canonical_completed_publication_urls_are_exported(owned,url,expected):
-    owned['db'].execute('INSERT INTO publications(job_id,platform,state,external_id,external_url) VALUES(?,?,?,?,?)',(owned['current'],'bilibili','completed','BV15o4M6nEiC',url))
+    owned['db'].execute('INSERT INTO publications(job_id,platform,state,external_id,external_url) VALUES(?,?,?,?,?)',(owned['current'],'bilibili','completed','BV1Test00002',url))
     assert current(collect(owned),owned)['published_url']==expected
     owned['db'].execute("UPDATE publications SET state='awaiting_moderation'")
     assert current(collect(owned),owned)['published_url'] is None
@@ -214,7 +235,7 @@ def test_only_fifo_current_refresh_is_retained_even_outside_recent_jobs(owned):
 
 
 def bound_repost(case):
-    external='1266193067951521812';source='2117280948459094296';key='owned-publication-key'
+    external='1260000000000000001';source='2110000000000000001';key='owned-publication-key'
     parent=add_job(case,'tweet_process',platform='x',source=source,queue='tweet',status='completed',
         policy='machine-tweet-v4-api-relations',external=external)
     case['db'].execute('INSERT INTO publications VALUES(?,?,?,?,?,?,?,?,?,?)',
@@ -288,11 +309,11 @@ def test_api_usage_uses_beijing_day_and_month_boundaries_without_resetting_recor
 
 def bind_translation(owned, *, revision_state='completed', revision_error=None,
                      parent_state='completed', publication_state='completed',
-                     external='1266459648005767233', external_url=None,
+                     external='1260000000000000002', external_url=None,
                      role='post', revision_suffix=':revision-1'):
     parent, base, revision = [str(uuid.uuid4()) for _ in range(3)]
     rows = [
-        (parent, 'x', '2117588487524515959', 'tweet_process', 'tweet', parent_state,
+        (parent, 'x', '2110000000000000002', 'tweet_process', 'tweet', parent_state,
          'machine_publication_visible', 1, None if parent_state == 'completed' else 'OWNED_PARENT_PENDING',
          NOW-30, NOW-10, external if parent_state == 'completed' else None,
          'machine-tweet-v4-api-relations', encoded({'text': 'owned-translation-source'}), encoded({})),
@@ -308,7 +329,7 @@ def bind_translation(owned, *, revision_state='completed', revision_error=None,
     owned['db'].execute('INSERT INTO publications VALUES(?,?,?,?,?,?,?,?,?,?)',
         (parent, 'bilibili', publication_state, external,
          external_url or ('https://t.bilibili.com/' + external), 'owned-publication-key', 'x',
-         '2117588487524515959', 'dynamic_website_machine_v4_api_relations', 'site_uid:1000000000000000'))
+         '2110000000000000002', 'dynamic_website_machine_v4_api_relations', 'site_uid:1000000000000000'))
     return parent, base, revision
 
 
@@ -321,7 +342,7 @@ def test_superseded_base_translation_reports_revision_and_publication_and_leaves
         'kind': 'superseded_by_revision', 'revision_job_id': revision, 'revision_state': 'completed',
         'revision_stage': 'model_receipts_verified', 'revision_error_code': None,
         'revision_updated_at': NOW-8, 'parent_job_id': parent, 'parent_state': 'completed',
-        'published_url': 'https://t.bilibili.com/1266459648005767233', 'supersession_complete': True}
+        'published_url': 'https://t.bilibili.com/1260000000000000002', 'supersession_complete': True}
     assert next(j for j in result['jobs'] if j['job_id'] == revision)['resolution'] is None
     assert [j['job_id'] for j in result['failures']] == []
 
@@ -363,7 +384,7 @@ def test_uncompleted_parent_or_publication_does_not_supersede(owned, parent_stat
 def test_resolution_never_leaks_noncanonical_or_credentialed_urls(owned):
     secret = 'secret-value-never-export'
     parent, base, revision = bind_translation(owned,
-        external_url='https://t.bilibili.com/1266459648005767233?token=' + secret)
+        external_url='https://t.bilibili.com/1260000000000000002?token=' + secret)
     result = collect(owned)
     item = next(j for j in result['jobs'] if j['job_id'] == base)['resolution']
     assert item['supersession_complete'] is False and item['published_url'] is None

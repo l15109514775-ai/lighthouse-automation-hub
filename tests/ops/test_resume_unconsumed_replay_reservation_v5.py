@@ -1,4 +1,5 @@
 """Owned native-evidence chains and real SQLite CAS; no external requests."""
+from conftest import inject_legacy_receipt
 from copy import deepcopy
 from datetime import datetime,timezone
 from pathlib import Path
@@ -177,7 +178,7 @@ def test_guard_rejects_live_concurrent_or_consumed_state(database,change):
     with f.db.transaction() as db:
         if change=='unpaused':db.execute("UPDATE pipelines SET paused=0 WHERE name='video'")
         elif change=='active':db.execute("UPDATE jobs SET state='processing' WHERE job_id=?",(op.DOWNLOAD,))
-        elif change=='pub_change':db.execute("UPDATE publications SET state='completed'")
+        elif change=='pub_change':inject_legacy_receipt(db,"UPDATE publications SET state='completed'",error='PUBLICATION_RECEIPT_REQUIRED')
         elif change=='group_change':db.execute("UPDATE jobs SET stage='changed' WHERE job_id=?",(op.GROUP,))
         elif change=='source_change':db.execute("UPDATE jobs SET stage='changed' WHERE job_id=?",(op.DOWNLOAD,))
     folder=f.root/'media'/op.JOB/'replay-native-intents'

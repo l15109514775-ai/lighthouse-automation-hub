@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from .db import encode,Store
 from .errors import HubError
+from .tweet_caption import caption_binding
 from .locks import resource_guard
 
 VERSION='tweet-native-repost-check-v1'
@@ -35,11 +36,12 @@ def timestamp(value):
 def _opened_editor(dialog,request):
     if dialog.get('kind')=='bilibili_share_editor_v1':
         editors=dialog.get('editor_controls',[]);controls=dialog.get('final_controls',[]);reference=dialog.get('reference') or {}
-        return (dialog.get('title')=='分享到动态' and 'bili-dyn-share-publishing' in dialog.get('classes',[]) and
+        binding=caption_binding(request['caption'],request['source_url'])
+        return (binding is not None and dialog.get('title')=='分享到动态' and 'bili-dyn-share-publishing' in dialog.get('classes',[]) and
             type(dialog.get('editors')) is int and dialog['editors']==1 and len(editors)==1 and editors[0].get('tag')=='DIV' and
             editors[0].get('contenteditable')=='true' and 'bili-rich-textarea__inner' in editors[0].get('classes',[]) and
             reference.get('author_text')=='@'+request['target_name'] and
-            ' '.join(request['caption'].split()) in ' '.join(reference.get('text','').split()) and request['source_url'] in reference.get('text','') and
+            ' '.join(request['caption'].split()) in ' '.join(reference.get('text','').split()) and binding[1] in reference.get('text','') and
             len(controls)==1 and controls[0].get('tag')=='DIV' and controls[0].get('text')=='发布' and
             all(k in controls[0].get('classes',[]) for k in ('bili-dyn-share-publishing__action','launcher')))
     return type(dialog.get('editors')) is int and dialog['editors']>0 and bool(dialog.get('final_controls')) and '转发' in dialog.get('text','')
@@ -152,8 +154,9 @@ def validate_observation(settings,request,attempt,ref,*,now=None):
         except (KeyError,TypeError,ValueError,AttributeError):valid=False
         if not valid:fail('TWEET_REPOST_CHECK_AUTHOR_IDENTITY_REQUIRED')
     if status in ('enabled_unverified','disabled','not_found','dialog_opened','native_denied','probe_unconfirmed'):
-        if body['final_url'] not in (request['url'],'https://www.bilibili.com/opus/'+request['external_id']) or body['account_uid']!=UID or not all(binding.get(k) is True for k in
-                ('exact_dynamic','caption','source_url','author_uid','author_name')):fail('TWEET_REPOST_CHECK_OBSERVATION_INVALID')
+        public_binding=caption_binding(request['caption'],request['source_url'])
+        if not public_binding or body['final_url'] not in (request['url'],'https://www.bilibili.com/opus/'+request['external_id']) or body['account_uid']!=UID or not all(binding.get(k) is True for k in
+                ('exact_dynamic','caption',public_binding[0],'author_uid','author_name')):fail('TWEET_REPOST_CHECK_OBSERVATION_INVALID')
         if status=='not_found':
             if controls!=[]:fail('TWEET_REPOST_CHECK_OBSERVATION_INVALID')
         else:

@@ -87,8 +87,17 @@ class VerifiedTrackReleaseV4:
             if isinstance(value,dict):return any(uses(v) for v in value.values())
             if isinstance(value,list):return any(uses(v) for v in value)
             return isinstance(value,str) and value in paths
-        for row in db.execute('SELECT job_id,payload,result FROM jobs'):
-            if row['job_id']!=job['job_id'] and (uses(json.loads(row['payload'])) or uses(json.loads(row['result']))):
+        # Every bound track is inside this UUID's directory. A JSON unicode
+        # escape can hide part of that identifier, so always inspect such rows.
+        # The authoritative check still runs in the same write transaction.
+        ident=job['job_id']
+        if any(ident not in Path(path).parts for path in paths):
+            fail()
+        candidates=db.execute('''SELECT payload,result FROM jobs WHERE job_id<>?
+            AND (instr(payload,?) OR instr(result,?) OR instr(payload,?) OR instr(result,?))''',
+            (ident,ident,ident,'\\u','\\u'))
+        for row in candidates:
+            if uses(json.loads(row['payload'])) or uses(json.loads(row['result'])):
                 fail('YOUTUBE_WHOLE_TRACK_RELEASE_SHARED_SOURCE')
 
     def _merged(self,state,binding,area,check,*,expected=None):

@@ -27,7 +27,10 @@ def finite(value):return type(value) in (int,float) and math.isfinite(value)
 
 
 def title_display_matches(raw,expected):
-    return isinstance(raw,str) and isinstance(expected,str) and raw in (expected,re.sub(' +',' ',expected))
+    if not isinstance(raw,str) or not isinstance(expected,str):
+        return False
+    visible=expected.replace('\u2060','')
+    return raw in (expected,re.sub(' +',' ',expected),visible,re.sub(' +',' ',visible))
 
 
 def description_display_evidence(raw,expected,source,metadata_sha256,*,allow_ascii_space_collapse=False):

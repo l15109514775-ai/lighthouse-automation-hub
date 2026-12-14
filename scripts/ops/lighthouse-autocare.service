@@ -1,0 +1,27 @@
+[Unit]
+Description=Lighthouse bounded incident recovery
+After=docker.service lighthouse-observer-daemon-v1.service
+RequiresMountsFor=/var/lib/lighthouse-maintenance /opt/lighthouse-hub
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/lighthouse-maintenance/autocare.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/lighthouse-maintenance /var/lib/lighthouse-ops-link/public /var/lib/lighthouse-ops-link/inbox
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+TasksMax=40
+MemoryMax=200M
+CPUQuota=35%
+TimeoutStartSec=260
+Nice=10

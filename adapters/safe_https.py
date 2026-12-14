@@ -38,6 +38,8 @@ def open_request(url, allowed_hosts, *, method='GET', headers=None, body=None, t
         raise HubError('HTTPS_TIMEOUT_INVALID')
     parsed = validate_destination(url, allowed_hosts)
     connection = PublicHTTPSConnection(parsed.hostname, 443, timeout=timeout)
+    if method == 'PUT' and hasattr(body, 'read'):
+        connection.blocksize = 256 * 1024
     try:
         path = parsed.path or '/'
         if parsed.query:

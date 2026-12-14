@@ -7,6 +7,7 @@ jobs. No browser, publisher, or automatic deletion route is registered here.
 import argparse
 import json
 import logging
+import sqlite3
 import os
 import threading
 import time
@@ -15,6 +16,7 @@ import uuid
 from .errors import HubError
 from .job_scope import job_type_filter
 from .locks import require_queue_lock
+from .sqlite_writes import diagnostic, is_busy
 from .replay_fifo_v4 import (ReplayFIFOV4, VERSION as FIFO_VERSION,
     PLAN_JOB, DOWNLOAD_JOB, REFRESH_JOB, PUBLISH_JOB)
 from .youtube_download_v4 import (YouTubeWholeReplayPrepare, worker_handlers,
@@ -53,18 +55,13 @@ class QueueView:
     @staticmethod
     def _scope():
         return ("policy_version=? AND ((source_platform='youtube' AND job_type IN (?,?,?)) "
-                "OR (source_platform='maintenance' AND job_type=?))",
-                (FIFO_VERSION, PLAN_JOB, DOWNLOAD_JOB, READINESS_JOB, REFRESH_JOB))
+                "OR (source_platform='maintenance' AND job_type IN (?,?)))",
+                (FIFO_VERSION, PLAN_JOB, DOWNLOAD_JOB, READINESS_JOB, REFRESH_JOB, "rss_track_check_v2"))
 
     def beat(self, name):
         if name != 'worker:video':
             raise ValueError('REPLAY_MULTIPART_HEARTBEAT_SCOPE')
-        self.store.beat(name)
-        self.store.beat('worker:video-main-v4')
-        if self.heartbeat_name:
-            self.store.beat(self.heartbeat_name)
-        if self.heartbeat_instance:
-            self.store.beat(self.heartbeat_instance)
+        self.store.beat_many(name, 'worker:video-main-v4', self.heartbeat_name, self.heartbeat_instance)
 
     def claim(self, queue, lease_seconds, max_attempts, *, job_types=None):
         self._queue(queue)
@@ -73,8 +70,12 @@ class QueueView:
         scope, args = self._scope()
         types_sql, types = job_type_filter(job_types)
         scope, args = f'({scope}) AND {types_sql}', (*args, *types)
-        now, owner = time.time(), str(uuid.uuid4())
+        if not self.store.query(f"SELECT 1 FROM jobs WHERE queue='video' AND {scope} AND state IN ('pending','retry_scheduled') AND next_run<=? LIMIT 1",
+                                (*args,time.time())):
+            return None
+        owner = str(uuid.uuid4())
         with self.store.transaction() as db:
+            now = time.time()
             if db.execute("SELECT paused FROM pipelines WHERE name='video'").fetchone()['paused']:
                 return None
             if self.access_gate is not None and not self.access_gate.allows_claim(db, now):
@@ -82,6 +83,9 @@ class QueueView:
             row = db.execute(f"""SELECT job_id FROM jobs WHERE queue='video' AND {scope}
                 AND state IN ('pending','retry_scheduled') AND next_run<=? AND attempts<?
                 ORDER BY created_at,job_id LIMIT 1""", (*args, now, max_attempts)).fetchone()
+            if row is None and (job_types is None or DOWNLOAD_JOB in job_types):
+                from .verified_replay_resume import take_authorized
+                row = take_authorized(self.store, db, max_attempts, now)
             if row is None:
                 return None
             db.execute("""UPDATE jobs SET state='processing',attempts=attempts+1,
@@ -95,6 +99,8 @@ class QueueView:
         if all_processing:
             require_queue_lock(self.store, queue)
         if not self.acquisition_enabled:
+            return 0
+        if not self.store.any_processing(queue):
             return 0
         scope, args = self._scope()
         types_sql, types = job_type_filter(job_types)
@@ -137,6 +143,9 @@ class Coordinator:
         if set(handlers) != {PLAN_JOB, DOWNLOAD_JOB, READINESS_JOB} or not all(map(callable, handlers.values())):
             raise HubError('REPLAY_MULTIPART_HANDLER_SET_CHANGED', review=True)
         handlers[REFRESH_JOB] = self.fifo.process_refresh
+        if os.getenv('HUB_RSS_TRACK_POLICY')=='chise-v2':
+            from .rss_track_check_v2 import run as check_tracks
+            handlers['rss_track_check_v2']=lambda job:check_tracks(settings,store,job)
         handlers = {name: (lambda job, handler=handler: self.access.run(job, handler))
                     for name, handler in handlers.items()}
         from .worker import Worker
@@ -191,10 +200,7 @@ class Coordinator:
                 result['steps']['plan'] = self.fifo.enqueue_plan_tick(self.worker.handlers)
                 result['steps']['download'] = self.fifo.enqueue_download_tick(self.worker.handlers, planning)
                 result['dispatch_state'] = 'acquisition_only'
-            self.store.beat('worker:video-producer-v4')
-            self.store.beat('worker:replay-acquisition-producer')
-            if self.producer_heartbeat:
-                self.store.beat(self.producer_heartbeat)
+            self.store.beat_many('worker:video-producer-v4', 'worker:replay-acquisition-producer', self.producer_heartbeat)
             if self.mode == 'register_only':
                 # Like an idle ordinary Worker, this is the real live service,
                 # not a fabricated processing-job lease or download heartbeat.
@@ -221,9 +227,7 @@ class Coordinator:
 
     def idle_heartbeat(self):
         # Waiting behind another heavy worker is healthy; it grants no task lease.
-        self.store.beat('worker:replay-acquisition')
-        if self.worker.store.heartbeat_instance:
-            self.store.beat(self.worker.store.heartbeat_instance)
+        self.store.beat_many('worker:replay-acquisition', self.worker.store.heartbeat_instance)
 
 
 def build_worker(settings, store, *, mode='register_only'):
@@ -232,16 +236,26 @@ def build_worker(settings, store, *, mode='register_only'):
 
 
 def producer_loop(coordinator, stop, *, fatal=os._exit):
+    busy_cycles = 0
     try:
         while not stop.wait(PRODUCER_INTERVAL):
             try:
                 coordinator.tick()
+                busy_cycles = 0
             except HubError as exc:
                 if exc.code != 'HEAVY_RESOURCE_BUSY':
                     raise
-    except BaseException:
+            except sqlite3.OperationalError as exc:
+                busy_cycles += 1
+                diagnostic('local_producer_tick', exc)
+                if not is_busy(exc) or busy_cycles >= 2:
+                    raise
+                # The coordinator has durable step boundaries. Let its next
+                # ordinary tick inspect them. Do not advertise a successful tick.
+    except BaseException as exc:
         # Do not let a healthy long-media heartbeat hide a dead producer.
         logging.getLogger(__name__).critical('MULTIPART_V4_PRODUCER_STOPPED')
+        diagnostic('local_producer_stop', exc)
         stop.set()
         fatal(70)
 
@@ -250,6 +264,12 @@ def run_loop(worker, coordinator, *, once=False, stop=None):
     stop = stop or threading.Event()
     try:
         coordinator.tick()
+    except sqlite3.OperationalError as exc:
+        diagnostic('producer_startup_tick', exc)
+        if not is_busy(exc):
+            raise
+        if once:
+            return False
     except HubError as exc:
         if exc.code != 'HEAVY_RESOURCE_BUSY' or not exc.retryable or exc.review:
             raise
@@ -268,11 +288,23 @@ def run_loop(worker, coordinator, *, once=False, stop=None):
     producer = threading.Thread(target=producer_loop, args=(coordinator, stop),
                                 name='replay-multipart-producer-v4', daemon=True)
     producer.start()
+    busy_beats = 0
     try:
         while not stop.is_set():
             idle_heartbeat = getattr(coordinator, 'idle_heartbeat', None)
             if idle_heartbeat:
-                idle_heartbeat()
+                try:
+                    idle_heartbeat()
+                    busy_beats = 0
+                except sqlite3.OperationalError as exc:
+                    busy_beats += 1
+                    if not is_busy(exc) or busy_beats >= 2:
+                        diagnostic('idle_heartbeat_stop', exc)
+                        raise
+                    diagnostic('idle_service_heartbeat', exc)
+                    if stop.wait(2):
+                        break
+                    continue
             if not worker.once('video'):
                 stop.wait(1)
     finally:

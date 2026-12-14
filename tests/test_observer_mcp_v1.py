@@ -17,10 +17,10 @@ import pytest
 from services.hub import observer_mcp_v1 as observer
 from test_observer_snapshot_v1 import owned, collect, NOW
 
-JOB = '4ca65e35-8a45-4746-b6c4-13de860409a8'
-OLD_JOB = 'eefce1b8-228a-4ef6-a0a4-840d07a7b60d'
-WAITING_JOB = '5ba8a447-38a8-434b-95dc-7353a46d4018'
-FAIL_JOB = '7f6e3d8a-1111-4222-9333-444455556666'
+JOB = '12345678-1111-4111-8111-000000000006'
+OLD_JOB = '12345678-1111-4111-8111-000000000014'
+WAITING_JOB = '12345678-1111-4111-8111-000000000008'
+FAIL_JOB = '12345678-1111-4111-8111-000000000011'
 SECRET = 'owned-sensitive-sentinel-that-must-not-be-returned'
 
 
@@ -46,9 +46,9 @@ def snapshot(now):
             'containers': {'available': True, 'checked_at': now, 'items': [
                 {'name': 'lighthouse-video-worker-1', 'state': 'running', 'health': 'healthy', 'exit_code': 0, 'restart_count': 0}], 'reason': None},
             'pipelines': [{'name': 'video', 'paused': False}], 'jobs': [job, old],
-            'replays': [{'candidate_id': '9064b1bf-74dd-4094-9460-e699ec6cd7cc', 'source_id': 'exampleVid7',
+            'replays': [{'candidate_id': '12345678-1111-4111-8111-000000000012', 'source_id': 'exampleVid7',
                         'title': 'Owned replay', 'state': 'download_queued', 'reason': None,
-                        'plan_job_id': '16cea2cb-2592-5225-9978-1b4e710ca1f5', 'download_job_id': JOB,
+                        'plan_job_id': '12345678-1111-4111-8111-000000000005', 'download_job_id': JOB,
                         'publication_job_id': None, 'updated_at': now,
                         'source_url': job['source_url'], 'published_urls': []}],
             'failures': [old],
@@ -81,7 +81,7 @@ def waiting_and_failure_snapshot(now):
     # still exclude it, so a future collector regression cannot leak it.
     value['failures'] = [failure, waiting]
     value['replays'] = [{
-        'candidate_id': '765c14a8-b863-49e9-aebe-59acd6da3f24', 'source_id': 'exampleVid1',
+        'candidate_id': '12345678-1111-4111-8111-000000000010', 'source_id': 'exampleVid1',
         'title': 'Owned waiting replay', 'state': 'hold',
         'reason': 'REPLAY_FIFO_SOURCE_IDENTITY_CHANGED', 'plan_job_id': WAITING_JOB,
         'download_job_id': None, 'publication_job_id': None, 'refresh_job_id': None,
@@ -89,7 +89,7 @@ def waiting_and_failure_snapshot(now):
         'published_urls': []},
         # Same hold/reason shape, but the linked job is not a normal wait: the
         # projection must not turn every hold into waiting.
-        {'candidate_id': '9064b1bf-74dd-4094-9460-e699ec6cd7cc', 'source_id': 'exampleVid7',
+        {'candidate_id': '12345678-1111-4111-8111-000000000012', 'source_id': 'exampleVid7',
          'title': 'Owned unrelated hold', 'state': 'hold',
          'reason': 'REPLAY_FIFO_SOURCE_IDENTITY_CHANGED', 'plan_job_id': JOB,
          'download_job_id': None, 'publication_job_id': None, 'refresh_job_id': None,
@@ -161,12 +161,12 @@ def test_unknown_fields_and_signed_urls_never_cross_read_boundary(tmp_path):
     for job in value['jobs'] + value['failures']:
         job.update(payload={'secret': SECRET}, result={'secret': SECRET}, lease_owner=SECRET, path=SECRET)
         job['progress'].update(source_plan={'secret': SECRET}, raw_headers={'secret': SECRET})
-        job['published_url'] = 'https://www.bilibili.com/video/BV15o4M6nEiC/?token='+SECRET
-    value['replays'][0]['published_urls'] = ['https://www.bilibili.com/video/BV15o4M6nEiC/', 'https://cdn.example.test/?secret='+SECRET]
+        job['published_url'] = 'https://www.bilibili.com/video/BV1Test00002/?token='+SECRET
+    value['replays'][0]['published_urls'] = ['https://www.bilibili.com/video/BV1Test00002/', 'https://cdn.example.test/?secret='+SECRET]
     path = write_snapshot(tmp_path/'snapshot.json', value)
     meta, body = observer.SnapshotReader(path).load()
     assert meta['availability'] == 'current' and SECRET not in json.dumps(body)
-    assert body['replays'][0]['published_urls'] == ['https://www.bilibili.com/video/BV15o4M6nEiC/']
+    assert body['replays'][0]['published_urls'] == ['https://www.bilibili.com/video/BV1Test00002/']
     assert body['jobs'][0]['published_url'] is None
 
 
@@ -274,8 +274,8 @@ def test_sdk_validation_filter_install_is_idempotent_and_keeps_unrelated_warning
 
 def test_translation_resolution_crosses_read_boundary_and_strips_signed_urls(tmp_path):
     now = time.time(); value = snapshot(now)
-    base = {'job_id': '5931b8d3-e510-43af-b8af-cc5e81c7d3c5', 'source_platform': 'machine_model',
-            'source_id': 'b4081cb3-ce9d-4552-b513-817f53c2c9d4:post', 'job_type': 'machine_translation_node',
+    base = {'job_id': '12345678-1111-4111-8111-000000000007', 'source_platform': 'machine_model',
+            'source_id': '12345678-1111-4111-8111-000000000013:post', 'job_type': 'machine_translation_node',
             'queue': 'tweet', 'state': 'failed', 'stage': 'model_quality_rejected', 'attempts': 0,
             'error_code': 'MACHINE_TRANSLATION_CHECK_FAILED', 'created_at': now-60, 'updated_at': now-40,
             'external_publish_id': None, 'is_historical': False, 'is_current': True,
@@ -284,12 +284,12 @@ def test_translation_resolution_crosses_read_boundary_and_strips_signed_urls(tmp
                          'downloaded_bytes': None, 'total_bytes': None, 'percent': None,
                          'observed_at': None, 'fresh': False, 'reason': 'no_measured_progress'},
             'resolution': {'kind': 'superseded_by_revision',
-                           'revision_job_id': '66c7d882-b3e2-4986-b950-a66f12186615',
+                           'revision_job_id': '12345678-1111-4111-8111-000000000009',
                            'revision_state': 'completed', 'revision_stage': 'model_receipts_verified',
                            'revision_error_code': None, 'revision_updated_at': now-30,
-                           'parent_job_id': 'b4081cb3-ce9d-4552-b513-817f53c2c9d4',
+                           'parent_job_id': '12345678-1111-4111-8111-000000000013',
                            'parent_state': 'completed',
-                           'published_url': 'https://t.bilibili.com/1266459648005767233',
+                           'published_url': 'https://t.bilibili.com/1260000000000000002',
                            'supersession_complete': True}}
     value['jobs'].append(base)
     path = write_snapshot(tmp_path/'snapshot.json', value)
@@ -298,7 +298,7 @@ def test_translation_resolution_crosses_read_boundary_and_strips_signed_urls(tmp
     item = next(job for job in body['jobs'] if job['job_id'] == base['job_id'])
     assert item['resolution'] == base['resolution']
     # A signed/non-canonical URL in the resolution is stripped, never returned.
-    base['resolution'] = {**base['resolution'], 'published_url': 'https://t.bilibili.com/1266459648005767233?token=' + SECRET}
+    base['resolution'] = {**base['resolution'], 'published_url': 'https://t.bilibili.com/1260000000000000002?token=' + SECRET}
     value['jobs'][-1] = base
     path = write_snapshot(tmp_path/'snapshot.json', value)
     _, body = observer.SnapshotReader(path, clock=lambda: now).load()
@@ -310,9 +310,9 @@ def test_invalid_resolution_shape_never_crosses_read_boundary(tmp_path):
     now = time.time(); value = snapshot(now)
     job = deepcopy(value['jobs'][0]); job['resolution'] = {'kind': 'superseded_by_revision',
         'revision_job_id': SECRET, 'revision_state': 'completed', 'revision_updated_at': now-1,
-        'parent_job_id': 'b4081cb3-ce9d-4552-b513-817f53c2c9d4', 'parent_state': 'completed',
+        'parent_job_id': '12345678-1111-4111-8111-000000000013', 'parent_state': 'completed',
         'supersession_complete': True}
-    job['job_id'] = '7f6e3d8a-1111-4222-9333-444455556666'
+    job['job_id'] = '12345678-1111-4111-8111-000000000011'
     value['jobs'].append(job)
     path = write_snapshot(tmp_path/'snapshot.json', value)
     meta, body = observer.SnapshotReader(path, clock=lambda: now).load()

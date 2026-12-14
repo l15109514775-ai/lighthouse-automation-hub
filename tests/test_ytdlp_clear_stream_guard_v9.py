@@ -70,7 +70,7 @@ def pinned_formats(binding, *, encrypted_itag=None):
     from yt_dlp.extractor.youtube import _video as video
     from yt_dlp.utils import determine_protocol
     from yt_dlp.version import __version__
-    assert __version__ == legacy.YTDLP_VERSION == '2026.10.26'
+    assert __version__ == legacy.YTDLP_VERSION == '2026.11.23'
     streams = []
     for expected in binding['source_plan']['selected_formats']:
         is_video = expected['format_id'] == '299'

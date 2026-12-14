@@ -4,6 +4,7 @@ Root deployment admission and real platform/media acceptance are explicit owned
 seams. No test invokes main, a browser, a network request or production files.
 The mature public DOM/upload validators and single-file primitive run for real.
 """
+from conftest import inject_legacy_receipt
 from datetime import datetime,timezone,timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -124,7 +125,7 @@ def test_shared_reference_or_publication_unknown_refuses_without_deletion(owned)
     ident=f.store.enqueue('maintenance','owned-reader','owned-reader','system',{'file':str(f.master)},'owned')
     with f.store.transaction() as db:db.execute("UPDATE jobs SET state='completed' WHERE job_id=?",(ident,))
     with pytest.raises(HubError,match='SHARED_ORIGINAL'):apply(f,plan)
-    with f.store.transaction() as db:db.execute('DELETE FROM jobs WHERE job_id=?',(ident,));db.execute("UPDATE publications SET state='unknown'")
+    with f.store.transaction() as db:db.execute('DELETE FROM jobs WHERE job_id=?',(ident,));inject_legacy_receipt(db,"UPDATE publications SET state='unknown'")
     with pytest.raises(HubError,match='PUBLICATION_UNRESOLVED'):apply(f,plan)
     assert f.master.exists()
 

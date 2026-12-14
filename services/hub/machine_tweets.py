@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from adapters.assets import download
 from adapters.machine_compositor import machine_input,render_machine
 from .db import encode
+from .tweet_caption import caption_header
 from .errors import HubError
 from .evidence import sha256_file,machine_evidence
 from .locks import resource_guard
@@ -20,6 +21,7 @@ from .source_receipts import digest
 from .tweet_reviews import TweetReviews
 from .web_source import WebSources
 from .outcomes import JobOutcome
+from .machine_receipt import matching_dispatch, reconcile_waiting_child
 
 VERSION='machine-tweet-v1'
 KIND='dynamic_website_machine_v1'
@@ -54,18 +56,31 @@ def owner_backfill_authorization(settings, source_id):
         if path.is_symlink():
             return None
         data = json.loads(path.read_text('utf-8'))
-        if data.get('version') != 'owner-backfill-authorizations-v1':
+        if (not isinstance(data, dict) or data.get('version') != 'owner-backfill-authorizations-v1' or
+                not isinstance(data.get('authorizations'), list)):
             return None
-        for item in data.get('authorizations', []):
-            if item.get('source_id') != source_id:
+        for item in data['authorizations']:
+            if not isinstance(item, dict) or item.get('source_id') != source_id:
                 continue
             if (type(item.get('authorized_at')) not in (int, float) or
                     type(item.get('not_after')) not in (int, float) or
-                    not item.get('reference')):
+                    not math.isfinite(item['authorized_at']) or not math.isfinite(item['not_after']) or
+                    not 0 < item['authorized_at'] < item['not_after'] or
+                    not isinstance(item.get('reference'), str) or not item['reference'].strip()):
                 return None
             return item
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
         return None
+    return None
+
+
+def active_backfill(settings, job, *, now=None):
+    grant = owner_backfill_authorization(settings, job['source_id'])
+    when = time.time() if now is None else now
+    if grant and grant['authorized_at'] <= when <= grant['not_after']:
+        # Earlier grants were scoped only to a source. Honor any stronger binding.
+        if 'job_id' not in grant or grant['job_id'] == job.get('job_id'):
+            return grant
     return None
 
 
@@ -96,8 +111,7 @@ class MachineTweets:
         An explicit, time-bounded owner backfill authorization is the only
         exception; it never applies to a different source.
         """
-        auth=owner_backfill_authorization(self.settings,job['source_id'])
-        if auth and time.time()<=auth['not_after']:
+        if active_backfill(self.settings,job):
             return
         args=('x',job['source_id'])
         sql='SELECT 1 FROM source_tombstones WHERE source_platform=? AND source_id=?'
@@ -142,8 +156,7 @@ class MachineTweets:
             if moment.tzinfo is None:raise ValueError()
             posted=moment.timestamp()
         except (ValueError,KeyError,TypeError):raise HubError('MACHINE_SOURCE_TIMESTAMP_INVALID') from None
-        auth=owner_backfill_authorization(self.settings,job['source_id'])
-        if auth and auth['authorized_at']<=now<=auth['not_after']:
+        if active_backfill(self.settings,job,now=now):
             return p
         if not 0<=now-posted<=p['max_post_age_seconds'] or posted<p['activation_at']-p['max_post_age_seconds']:
             raise HubError('OWNER_TWO_HOUR_WINDOW_EXPIRED')
@@ -168,7 +181,7 @@ class MachineTweets:
             source['source_screenshot_captured_at']=source['capture']['captured_at']
             item=machine_input(source,translation)
             rendered=render_machine(self.settings,item,folder/'machine-v1')
-        caption=f"{source['author']['name']}｜原帖中文翻译（非原图） 原帖：{source['url']}"
+        caption=caption_header(source['author']['name'],source['url'],job['source_id'])
         manifest={'version':self.version,'job_id':job['job_id'],'job_policy_version':job['policy_version'],
             'post_id':job['source_id'],'source_url':source['url'],
             'source_sha256':checkpoint['source_sha256'],'target_site_uid':p['target_site_uid'],
@@ -259,8 +272,10 @@ class MachineTweets:
                 rows=db.execute("SELECT * FROM publications WHERE platform='bilibili' AND source_platform='x' AND source_id=? AND account_id=?",
                     (job['source_id'],'site_uid:'+site_uid)).fetchall()
                 if rows:return {'can_click_publish':False,'state':rows[0]['state'],'external_id':rows[0]['external_id']}
-                current=db.execute('SELECT state,result FROM jobs WHERE job_id=?',(job_id,)).fetchone()
-                if current['state']!='upload_pending' or json.loads(current['result']).get('machine_web')!=job['result']['machine_web']:
+                current=db.execute('SELECT state,result,updated_at,payload,source_id FROM jobs WHERE job_id=?',(job_id,)).fetchone()
+                if (not current or current['state']!='upload_pending' or current['updated_at']!=job['updated_at'] or
+                        current['source_id']!=job['source_id'] or json.loads(current['payload'])!=job['payload'] or
+                        json.loads(current['result'])!=job['result']):
                     raise HubError('MACHINE_JOB_CHANGED')
                 db.execute('INSERT INTO publications VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                     (key,job_id,'bilibili','x',job['source_id'],'site_uid:'+site_uid,self.kind,'dispatching',None,None,now))
@@ -286,9 +301,23 @@ class MachineTweets:
                 e.get('visible_in_owner_browser') is not True):raise ValueError()
         except (KeyError,ValueError,TypeError,OSError):raise HubError('MACHINE_VISIBLE_RESULT_INVALID') from None
         with self.store.transaction() as db:
-            row=db.execute('SELECT * FROM publications WHERE job_id=? AND kind=?',(job_id,self.kind)).fetchone()
-            if (not row or row['state'] not in ('dispatching','unknown','completed') or
+            matches=db.execute('SELECT * FROM publications WHERE job_id=? AND kind=?',(job_id,self.kind)).fetchall()
+            if len(matches)!=1:raise HubError('MACHINE_DISPATCH_RECORD_REQUIRED')
+            row=matches[0]
+            if (row['platform']!='bilibili' or row['account_id']!='site_uid:'+m['target_site_uid'] or
+                    row['source_platform']!='x' or row['state'] not in ('dispatching','unknown','completed') or
                     (row['external_id'] and row['external_id']!=ident[1])):raise HubError('MACHINE_DISPATCH_RECORD_REQUIRED')
+            if db.execute("""SELECT 1 FROM publications WHERE platform='bilibili' AND account_id=?
+                        AND external_id=? AND idempotency_key<>? LIMIT 1""",
+                        (row['account_id'],ident[1],row['idempotency_key'])).fetchone():
+                raise HubError('MACHINE_EXTERNAL_ID_ALREADY_BOUND',review=True)
+            current=db.execute('SELECT * FROM jobs WHERE job_id=?',(job_id,)).fetchone()
+            if (not current or current['state'] not in ('publish_unknown','completed') or
+                    row['source_id']!=job['source_id'] or current['source_id']!=job['source_id'] or
+                    current['external_publish_id'] not in (None,ident[1]) or
+                    current['state']!=job['state'] or current['updated_at']!=job['updated_at'] or
+                    json.loads(current['result'])!=job['result'] or json.loads(current['payload'])!=job['payload']):
+                raise HubError('MACHINE_JOB_CHANGED')
             now=time.time();result={**job['result'],'machine_web':{**job['result']['machine_web'],'state':'completed',
                 'external_publish_id':ident[1],'external_url':e['url']},'publication':{'state':'completed',
                 'external_id':ident[1],'url':e['url'],'transport':'website_ui','policy':self.version,'human_review':False},
@@ -299,6 +328,9 @@ class MachineTweets:
             db.execute('INSERT INTO audit(at,principal,action,target,outcome) VALUES(?,?,?,?,?)',(now,principal,'record_machine_website',job_id,'visible_result_link_saved'))
             from .tweet_repost_check_v1 import enqueue_check
             check_job=enqueue_check(db,self.settings,job,m,row,ident[1],recorded_at=now)
+            # A lookup can finish an interrupted child in the same transaction.
+            # A live child remains under its own lease until Worker.finish.
+            reconcile_waiting_child(db,job_id,self.version)
         return {'state':'completed','external_id':ident[1],'url':e['url'],'human_review':False,'policy':self.version,'repost_check_job_id':check_job}
 
     def dispatch(self,job):
@@ -306,10 +338,15 @@ class MachineTweets:
         request=job['payload'];parent_id=request.get('parent_job_id')
         parent,m=self._snapshot(parent_id)
         if (job['source_platform']!='machine_web' or job['source_id']!=parent_id or request.get('version')!=self.version or
+            job['job_id']!=parent['result'].get('machine_dispatch_job_id') or job['policy_version']!=self.version or
             request.get('manifest_sha256')!=parent['result']['machine_web']['manifest_sha256']):raise HubError('MACHINE_QUEUE_REQUEST_INVALID')
         rows=self.store.query('SELECT state FROM publications WHERE job_id=? AND kind=?',(parent_id,self.kind))
         if not rows:self.fresh(parent)
         value=run_machine_tweet(self.settings,self.store,parent_id)
+        with self.store.transaction() as db:
+            if not matching_dispatch(db,job,value):
+                from .errors import PublishUnknown
+                raise PublishUnknown()
         return JobOutcome('completed',{'parent_job_id':parent_id,**value},external_id=value.get('external_id'))
 
     def reconcile(self,job):
@@ -321,18 +358,27 @@ class MachineTweets:
             try:
                 value=run_machine_tweet(self.settings,self.store,parent['job_id'])
                 with self.store.transaction() as db:
-                    children=db.execute("SELECT job_id,result,state,error_code FROM jobs WHERE source_platform='machine_web' AND source_id=? AND job_type='tweet_machine_publish' AND state<>'processing'",(parent['job_id'],)).fetchall()
-                    for child in children:
-                        result={**json.loads(child['result']),'parent_job_id':parent['job_id'],
-                            'reconciled_result':value,'previous_dispatch_state':child['state'],
-                            'previous_dispatch_error':child['error_code']}
-                        db.execute("UPDATE jobs SET state='completed',error_code=NULL,result=?,external_publish_id=?,stage='machine_website_reconciled',updated_at=?,lease_owner=NULL,lease_until=NULL WHERE job_id=?",
-                            (encode(result),value.get('external_id'),time.time(),child['job_id']))
+                    if (not isinstance(value,dict) or value.get('state')!='completed' or
+                            not db.execute("""SELECT 1 FROM jobs j JOIN publications p ON p.job_id=j.job_id
+                                    WHERE j.job_id=? AND j.state='completed' AND p.kind=? AND p.state='completed'
+                                      AND j.external_publish_id=p.external_id AND p.external_id=? AND p.external_url=?""",
+                                    (parent['job_id'],self.kind,value.get('external_id'),value.get('url'))).fetchone()):
+                        raise HubError('MACHINE_RECONCILE_EVIDENCE_REQUIRED',review=True)
+                    child_result=reconcile_waiting_child(db,parent['job_id'],self.version)
+                if child_result=='conflict':
+                    self.store.event('review.required',{'job_id':parent['job_id'],'code':'MACHINE_RECEIPT_CONFLICT'},
+                                     dedup_key='machine-child-conflict:'+parent['job_id'])
                 observations.append(value)
             except HubError as exc:
                 if exc.code=='HEAVY_RESOURCE_BUSY':raise
-                current=self.store.get(parent['job_id']);result={**current['result'],'machine_reconcile':{'attempts':attempts+1,'last_error':exc.code}}
-                with self.store.transaction() as db:db.execute('UPDATE jobs SET result=?,updated_at=? WHERE job_id=?',(encode(result),time.time(),parent['job_id']))
+                with self.store.transaction() as db:
+                    current=db.execute('''SELECT j.result FROM jobs j JOIN publications p ON p.job_id=j.job_id
+                        WHERE j.job_id=? AND j.state='publish_unknown' AND j.updated_at=? AND p.kind=?
+                        AND p.state IN ('dispatching','unknown')''',(parent['job_id'],parent['updated_at'],self.kind)).fetchone()
+                    if not current or json.loads(current['result'])!=parent['result']:
+                        continue
+                    result={**parent['result'],'machine_reconcile':{'attempts':attempts+1,'last_error':exc.code}}
+                    db.execute('UPDATE jobs SET result=?,updated_at=? WHERE job_id=?',(encode(result),time.time(),parent['job_id']))
                 self.store.event('task.failed',{'job_id':parent['job_id'],'code':exc.code},dedup_key='machine-reconcile:'+parent['job_id'])
         return {'observations':observations,'publish_requests_sent':0}
 
@@ -343,6 +389,8 @@ class MachineTweets:
         with self.store.transaction() as db:
             rows=db.execute("SELECT job_id,source_id,payload FROM jobs WHERE source_platform='x' AND job_type='tweet_process' AND state IN ('pending','retry_scheduled','awaiting_review','upload_pending','auth_expired') AND NOT EXISTS(SELECT 1 FROM publications p WHERE p.source_platform='x' AND p.source_id=jobs.source_id AND p.state<>'rejected')").fetchall()
             for row in rows:
+                if not all_existing and before is None and active_backfill(self.settings,dict(row)):
+                    continue
                 try:posted=datetime.fromisoformat(json.loads(row['payload'])['post']['created_at'].replace('Z','+00:00')).timestamp()
                 except (KeyError,ValueError,TypeError):posted=0
                 if all_existing or posted<cutoff:

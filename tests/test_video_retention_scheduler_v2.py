@@ -1,4 +1,5 @@
 """Real bounded SQLite/file maintenance, no live account or HTTP calls."""
+from conftest import inject_legacy_receipt
 import sqlite3
 from pathlib import Path
 import pytest
@@ -38,7 +39,7 @@ def test_processing_or_unknown_job_is_never_selected(tracks):
 
 def test_ineligible_completed_job_retains_files_and_reports_reason(tracks):
     f=tracks
-    with f['store'].transaction() as db:db.execute("UPDATE publications SET state='publish_unknown'")
+    with f['store'].transaction() as db:inject_legacy_receipt(db,"UPDATE publications SET state='publish_unknown'")
     r=scheduler(f).run_once(f['auth']['authorization_id'],apply=True)
     assert r['processed']==[] and r['retained'][0]['error_code']=='VIDEO_RETENTION_PUBLICATION_UNRESOLVED'
     assert f['file'].exists() and f['video'].exists()

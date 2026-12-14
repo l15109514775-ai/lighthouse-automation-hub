@@ -11,6 +11,7 @@ import tarfile
 import uuid
 
 import pytest
+from conftest import inject_legacy_receipt
 
 from adapters.cloudbase_backup import encoded
 from services.hub import archive_source_retention_v2 as module
@@ -174,8 +175,8 @@ def test_in_use_unknown_shared_hold_unbacked_or_protected_source_is_rejected(own
     with f['store'].transaction() as db:
         if reason=='not_completed':db.execute("UPDATE jobs SET state='pending' WHERE job_id=?",(f['id'],))
         elif reason=='publish_unknown':db.execute("UPDATE jobs SET state='publish_unknown' WHERE job_id=?",(f['id'],))
-        elif reason=='publication_pending':db.execute("UPDATE publications SET state='awaiting_moderation'")
-        elif reason=='wrong_uid':db.execute("UPDATE publications SET account_id='site_uid:999'")
+        elif reason=='publication_pending':inject_legacy_receipt(db,"UPDATE publications SET state='awaiting_moderation'")
+        elif reason=='wrong_uid':inject_legacy_receipt(db,"UPDATE publications SET account_id='site_uid:999'")
         elif reason=='active_lease':db.execute("UPDATE jobs SET lease_owner='owned-active',lease_until=? WHERE job_id=?",(time_now()+60,f['id']))
         elif reason=='hold':
             result=f['store'].get(f['id'])['result'];result['test_retention_policy']={'version':'owned-old-hold','formal_launch_required':True}

@@ -1,4 +1,5 @@
 """Owned actual archive/SQLite/cleanup/recovery; no remote calls or real files."""
+from conftest import inject_legacy_receipt
 import json,os
 from pathlib import Path
 import pytest
@@ -47,7 +48,7 @@ def test_single_held_or_unavailable_file_does_not_fail_other_candidates(owned,mo
 
 def test_unresolved_publication_is_retained_but_verified_sealed_log_can_clean(owned,monkeypatch):
     f=owned;release(f,monkeypatch)
-    with f['store'].transaction() as db:db.execute("UPDATE publications SET state='unknown'")
+    with f['store'].transaction() as db:inject_legacy_receipt(db,"UPDATE publications SET state='unknown'")
     result=run(f,apply=True)
     assert result['source_files_deleted']==1 and f['image'].exists() and not f['sealed'].exists()
     assert len(result['rejected'])==3

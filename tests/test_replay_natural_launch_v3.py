@@ -1,4 +1,5 @@
 """Owned immutable-launch evidence; no real authorization is issued."""
+from conftest import inject_legacy_receipt
 from copy import deepcopy
 from datetime import datetime,timezone,timedelta
 from pathlib import Path
@@ -21,7 +22,7 @@ def test_later_player_refresh_does_not_revoke_immutable_root_acceptance(natural)
     with f['db'].transaction() as db:db.execute('UPDATE jobs SET result=? WHERE job_id=?',(encode(pilot['result']),pilot['job_id']))
     assert f['service']._require_workflow_launch(f['service'].policy())==f['grant']
     assert f['launch_snapshot']==original
-    with f['db'].transaction() as db:db.execute("UPDATE publications SET external_id='BV9999999999' WHERE job_id=?",(pilot['job_id'],))
+    with f['db'].transaction() as db:inject_legacy_receipt(db,"UPDATE publications SET external_id='BV9999999999' WHERE job_id=?",(pilot['job_id'],))
     with pytest.raises(HubError,match='LAUNCH_ACCEPTANCE'):f['service']._require_workflow_launch(f['service'].policy())
 
 

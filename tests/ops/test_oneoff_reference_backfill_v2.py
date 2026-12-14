@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import time
 
 import pytest
+from conftest import inject_legacy_receipt
 
 from scripts.ops import oneoff_reference_backfill_v2 as m
 from scripts.ops import capture_two_reference_sources_v2 as capture
@@ -150,8 +151,10 @@ def test_existing_completed_and_unknown_prepare_only_reopen_evidence_without_cla
     monkeypatch.setattr(m,'held_claim',lambda *a,**k:pytest.fail('No new claim on known result'))
     for state in ('completed','unknown'):
         with scope.store.transaction() as db:
-            db.execute('INSERT OR REPLACE INTO publications VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                ('owned-known',parent,'bilibili','x',source_id,'site_uid:'+scope.support.SITE_UID,service.kind,state,None,None,time.time()))
+            error='PUBLICATION_RECEIPT_REQUIRED' if state=='completed' else 'CONFIRMED_RECEIPT_CONFLICT'
+            inject_legacy_receipt(db,'INSERT OR REPLACE INTO publications VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                ('owned-known',parent,'bilibili','x',source_id,'site_uid:'+scope.support.SITE_UID,service.kind,state,None,None,time.time()),
+                error=error)
         result=m.prepare(scope,source_id)
         assert result['paid_model_calls_started_by_resume']==0 and result['publication']['state']==state
     assert scope.store.get(parent)['attempts']==0 and not scope.store.query('SELECT * FROM api_calls')

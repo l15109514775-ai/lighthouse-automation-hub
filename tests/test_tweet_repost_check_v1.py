@@ -1,3 +1,4 @@
+from conftest import inject_legacy_receipt
 from pathlib import Path as _RecoveryPath
 from services.hub.locks import exclusive as _recovery_lock
 """Owned SQLite/lease/visible-control boundaries, no live platform claims.
@@ -164,7 +165,7 @@ def test_altered_screenshot_bytes_are_not_a_native_repost_observation(submission
 def test_changed_bindings_cannot_inspect_another_dynamic(submission,change):
     f=submission;submit(f);f.clock['now']+=300;job=f.db.claim('tweet',180,4)
     if change=='publication':
-        with f.db.transaction() as db:db.execute("UPDATE publications SET external_id='1266000000000000000'")
+        with f.db.transaction() as db:inject_legacy_receipt(db,"UPDATE publications SET external_id='1266000000000000000'")
     else:
         p=deepcopy(job['payload'])
         if change=='parent_id':p['submission_job_id']=str(uuid.uuid4())

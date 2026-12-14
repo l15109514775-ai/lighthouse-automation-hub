@@ -301,7 +301,11 @@ def test_machine_reconciliation_is_bounded_and_completes_related_child(machine,m
     assert store.get(job['job_id'])['result']['machine_reconcile']['attempts']==settings.config['max_attempts']
     assert store.get(child)['state']=='publish_unknown'
     with store.transaction() as db:db.execute("UPDATE jobs SET result='{}' WHERE job_id=?",(job['job_id'],))
-    monkeypatch.setattr(services.hub.web_publish,'run_machine_tweet',lambda *a,**kw:{'state':'completed','external_id':'123','url':'https://t.bilibili.com/123'})
+    def verified_lookup(*a,**kw):
+        from test_machine_receipt_recovery import bind
+        bind(store,job['job_id'],child,mode='publish_unknown',existing=True)
+        return {'state':'completed','external_id':'123','url':'https://t.bilibili.com/123'}
+    monkeypatch.setattr(services.hub.web_publish,'run_machine_tweet',verified_lookup)
     service.reconcile({})
     assert store.get(child)['state']=='completed' and store.get(child)['external_publish_id']=='123'
     assert store.get(child)['result']['previous_dispatch_state']=='publish_unknown'

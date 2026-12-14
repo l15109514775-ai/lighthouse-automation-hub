@@ -6,6 +6,7 @@ this module alone never grants either capability.
 """
 from datetime import datetime,timezone
 import hashlib,math,re,time
+from urllib.parse import urlsplit
 
 from .db import encode
 from .errors import HubError
@@ -41,6 +42,39 @@ def family(value,kind):
     if kind=='audio' and value.startswith(('mp4a','aac')):return 'aac'
     label=value.split('.',1)[0]
     return label if re.fullmatch('[A-Za-z0-9_-]{1,32}',label) else None
+
+
+class IncompleteCodecMetadata(HubError):
+    """Missing fields never authorize selection of an unverified track."""
+    def __init__(self, index, field):
+        super().__init__('YOUTUBE_NATURAL_CODEC_METADATA_INCOMPLETE',review=True)
+        self.codec_index=index
+        self.codec_field=field
+
+
+def _codec_families(source,index):
+    video=family(source.get('vcodec'),'video')
+    audio=family(source.get('acodec'),'audio')
+    if video is not None and audio is not None:
+        return video,audio
+    if ((video is None and source.get('vcodec') is not None)
+            or (audio is None and source.get('acodec') is not None)):
+        raise ValueError()
+    # yt-dlp may expose an EXT-X-MEDIA audio rendition with no advertised
+    # audio codec. Retain it in the inventory, ineligible for either shortlist.
+    manifest=source.get('manifest_url')
+    vbr=source.get('vbr')
+    if (video=='none' and audio is None and source.get('protocol')=='m3u8_native'
+            and source.get('ext')=='mp4' and source.get('has_drm') is False
+            and all(source.get(k) is None for k in ('width','height','fps','abr','tbr'))
+            and (vbr is None or type(vbr) in (int,float) and vbr==0)
+            and source.get('video_ext') in (None,'none')
+            and isinstance(manifest,str) and manifest.startswith('https://')):
+        parsed=urlsplit(manifest)
+        if parsed.hostname and not parsed.username and not parsed.password:
+            return video,'opaque_hls'
+    field='both' if video is None and audio is None else 'video' if video is None else 'audio'
+    raise IncompleteCodecMetadata(index,field)
 
 
 def _standard_aac_tie(matches,formats):
@@ -104,12 +138,12 @@ def _source_plan(raw,info,*,activated_at,observed_at,now=None,bounds=None):
         formats=info.get('formats')
         if not isinstance(formats,list) or not 1<=len(formats)<=300:raise ValueError()
         inventory=[];ids=set()
-        for source in formats:
+        for index,source in enumerate(formats):
             if not isinstance(source,dict):raise ValueError()
             name=source.get('format_id')
             if not isinstance(name,str) or not IDENT.fullmatch(name) or name in ids:raise ValueError()
-            ids.add(name);video=family(source.get('vcodec'),'video');audio=family(source.get('acodec'),'audio')
-            if video is None or audio is None:raise ValueError()
+            ids.add(name)
+            video,audio=_codec_families(source,index)
             if any(v is not None and (not isinstance(v,str) or not re.fullmatch('[A-Za-z0-9_+.-]{1,32}',v))
                     for v in (source.get('ext'),source.get('protocol'),source.get('dynamic_range'))):raise ValueError()
             if video!='none' and (type(source.get('height')) is not int or source['height']<=0 or

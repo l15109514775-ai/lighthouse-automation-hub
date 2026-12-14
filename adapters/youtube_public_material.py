@@ -32,7 +32,7 @@ from services.hub.video_pipeline import VideoPipeline
 
 VERSION='youtube-public-material-v1'
 STATE='youtube_public_material_v1'
-YTDLP_VERSION='2026.10.26'
+YTDLP_VERSION='2026.11.23'
 PROVIDER='youtube_public_material'
 MAXIMUM=8_000_000_000
 WEB_LIMITS={PROVIDER:{'daily_usd':0,'monthly_usd':0,'daily_calls':100,'monthly_calls':1000,

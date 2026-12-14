@@ -22,8 +22,13 @@ assert all(re.fullmatch('[0-9a-f]{12,64}',value) for value in ids)
 containers=[]
 for ident in ids:
     fields=subprocess.check_output(['/usr/bin/docker','inspect','--format',
-        '{{.Name}}|{{.State.Status}}|{{.State.ExitCode}}|{{.RestartCount}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}not_configured{{end}}',
+        '{{.Name}}|{{.State.Status}}|{{.State.ExitCode}}|{{.RestartCount}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}not_configured{{end}}'
+        '{{if and (eq .State.Status "exited") (eq (index .Config.Labels "com.docker.compose.oneoff") "True")}}|retired_once{{end}}',
         ident],text=True,timeout=10).strip().split('|')
+    # An exited Compose run is historical. Keep every service failure,
+    # including exited workers and any currently unhealthy or restarting run.
+    if len(fields)==6 and fields[1]=='exited' and fields[-1]=='retired_once':
+        continue
     name,state,exit_code,restarts,health=fields
     containers.append({'name':name.lstrip('/'),'state':state,'exit_code':int(exit_code),
                        'restart_count':int(restarts),'health':health})

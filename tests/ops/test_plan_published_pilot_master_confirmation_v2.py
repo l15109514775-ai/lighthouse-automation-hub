@@ -4,6 +4,7 @@ Reuse the old eight fixture's named root/acceptance seams, keeping real six-ref
 reads, public/upload validators, SQLite, current file hashing and old gate.
 Only owned tiny files are unlinked by the mature primitive; no production main.
 """
+from conftest import inject_legacy_receipt
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -92,7 +93,7 @@ def test_coherent_playback_raw_hash_cannot_replace_semantic_player_or_owner_chec
 
 def test_completed_publication_and_real_original_audit_are_both_required(confirmation_case):
     c=confirmation_case;f=c.f
-    with f.store.transaction() as db:db.execute("UPDATE publications SET state='unknown'")
+    with f.store.transaction() as db:inject_legacy_receipt(db,"UPDATE publications SET state='unknown'")
     with pytest.raises(HubError):create(c)
     with f.store.transaction() as db:
         db.execute("UPDATE publications SET state='completed'")
@@ -171,7 +172,7 @@ def test_changed_or_missing_master_after_full_plan_is_never_assumed_safe(confirm
 
 def test_post_plan_unknown_publication_shared_or_processing_dependency_blocks_unlink(confirmation_case):
     c=confirmation_case;f=c.f;value=full_plan(c)
-    with f.store.transaction() as db:db.execute("UPDATE publications SET state='unknown'")
+    with f.store.transaction() as db:inject_legacy_receipt(db,"UPDATE publications SET state='unknown'")
     with pytest.raises(HubError,match='PUBLICATION_UNRESOLVED'):apply(c,value)
     with f.store.transaction() as db:db.execute("UPDATE publications SET state='completed'")
     ident=f.store.enqueue('maintenance','owned-reader','owned-reader','system',{'file':str(f.master)},'owned')

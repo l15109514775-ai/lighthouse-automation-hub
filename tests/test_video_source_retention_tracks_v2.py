@@ -1,4 +1,5 @@
 """Owned exact track disposal, actual FFmpeg stream copy and packet chains."""
+from conftest import inject_legacy_receipt
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -87,7 +88,7 @@ def test_bad_unknown_missing_or_shared_track_is_retained(tracks,change):
     elif change=='foreign_reference':f['store'].enqueue('maintenance','reader','reader','system',{'file':str(f['video'])},'owned')
     elif change=='missing_track':f['audio'].unlink()
     else:
-        with f['store'].transaction() as db:db.execute("UPDATE publications SET state='awaiting_moderation'")
+        with f['store'].transaction() as db:inject_legacy_receipt(db,"UPDATE publications SET state='awaiting_moderation'")
     with pytest.raises(HubError):planned(f)
     assert f['file'].exists() and (f['file'].parent/'verified.json').exists()
 
@@ -159,7 +160,7 @@ def natural_tracks(f):
             (Natural.JOB_TYPE,Natural.POLICY,encode(job['payload']),encode(job['result']),f['id']))
         db.execute('UPDATE jobs SET job_type=?,policy_version=?,result=? WHERE job_id=?',
             ('youtube_download_v3','youtube-highest-natural-download-v3',encode(source['result']),f['source']))
-        db.execute('UPDATE publications SET kind=?,idempotency_key=? WHERE job_id=?',(Natural.KIND,state['key'],f['id']))
+        inject_legacy_receipt(db,'UPDATE publications SET kind=?,idempotency_key=? WHERE job_id=?',(Natural.KIND,state['key'],f['id']))
     f.update(file=new/'original.mp4',video=new/'stream-137.mp4',audio=new/'stream-141.m4a',highest_state=Natural.STATE)
     bind_receipt_and_native(f);return f
 

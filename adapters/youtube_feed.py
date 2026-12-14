@@ -21,8 +21,14 @@ def parse_feed(data, expected_channel_id):
         if '\x00' in xml or '<!DOCTYPE' in xml.upper() or '<!ENTITY' in xml.upper():
             raise HubError('YOUTUBE_FEED_XML_DECLARATION_FORBIDDEN', review=True)
         root = ET.fromstring(xml)
+        feed_channel = root.findtext('yt:channelId', namespaces=NS)
+        short_identity = (feed_channel == expected_channel_id[2:] and
+            root.findtext('a:id', namespaces=NS) == 'yt:channel:' + feed_channel and
+            any(link.get('rel') == 'alternate' and link.get('href') ==
+                'https://www.youtube.com/channel/' + expected_channel_id
+                for link in root.findall('a:link', NS)))
         if (root.tag != '{' + NS['a'] + '}feed' or
-                root.findtext('yt:channelId', namespaces=NS) != expected_channel_id):
+                (feed_channel != expected_channel_id and not short_identity)):
             raise HubError('YOUTUBE_CHANNEL_IDENTITY_MISMATCH', review=True)
         videos = {}
         entries = root.findall('a:entry', NS)

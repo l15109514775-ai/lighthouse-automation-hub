@@ -4,6 +4,7 @@ Owned completed predecessors below model an already-accepted historical row;
 they do not claim full native/media QA or public-player acceptance. Production
 result validation remains the separate mandatory service boundary.
 """
+from conftest import inject_legacy_receipt
 from pathlib import Path
 
 import pytest
@@ -40,8 +41,8 @@ def test_boolean_completed_or_changed_predecessor_binding_does_not_open_next_sen
         file=Path(ref['file']);raw=file.read_bytes();file.write_bytes(raw+b' ')
     else:
         with f.db.transaction() as db:
-            if change=='previous_kind':db.execute("UPDATE publications SET kind='foreign_kind' WHERE job_id=?",(one['job_id'],))
-            elif change=='previous_bv':db.execute("UPDATE publications SET external_id='BV1wrongPREV' WHERE job_id=?",(one['job_id'],))
+            if change=='previous_kind':inject_legacy_receipt(db,"UPDATE publications SET kind='foreign_kind' WHERE job_id=?",(one['job_id'],))
+            elif change=='previous_bv':inject_legacy_receipt(db,"UPDATE publications SET external_id='BV1wrongPREV' WHERE job_id=?",(one['job_id'],))
             else:db.execute("UPDATE jobs SET state='publish_unknown' WHERE job_id=?",(one['job_id'],))
     before=f.db.query('SELECT * FROM publications')
     with pytest.raises(HubError):reserve(f,f.db.get(two['job_id']))

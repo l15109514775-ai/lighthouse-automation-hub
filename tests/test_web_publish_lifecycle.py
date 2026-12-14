@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from services.hub.errors import HubError
+from services.hub.errors import HubError, PublishUnknown
 from services.hub.web_publish import _run_website
 
 
@@ -24,6 +24,28 @@ def website_case(runtime):
         reserve=lambda *a,**k:calls.append('reserve') or {'can_click_publish':True},
         record_visible=lambda *a:calls.append('record') or {'state':'completed','owned_fixture':True})
     return settings,store,ident,service,calls
+
+
+@pytest.mark.parametrize('reply', ['[]', 'bad data', '{"state":"existing_visible","evidence":null}'])
+def test_malformed_browser_evidence_after_reservation_never_resends(website_case,monkeypatch,reply):
+    settings,store,ident,service,calls=website_case
+    with store.transaction() as db:
+        db.execute("INSERT INTO publications VALUES('saved',?,'bilibili','x','1','site_uid:1','owned-kind','dispatching',NULL,NULL,1)",(ident,))
+    class Input:
+        def write(self,raw):
+            spec=json.loads(raw)
+            assert spec['mode']=='lookup'
+            f=settings.root/'media'/ident/'website-attempts'/spec['attempt_id']
+            (f/'result.json').write_text(reply,'utf8')
+        def close(self):pass
+    monkeypatch.setattr('services.hub.web_publish.subprocess.Popen',
+                        lambda *a,**k:SimpleNamespace(stdin=Input(),poll=lambda:0))
+    with pytest.raises(PublishUnknown):
+        _run_website(settings,store,ident,service,'owned-kind','owned-fixture')
+    assert calls==[]
+    assert store.query('SELECT state FROM publications')==[{'state':'dispatching'}]
+    event=json.loads(store.query("SELECT outcome FROM audit WHERE action='web_dispatch_interrupted'")[0]['outcome'])
+    assert event['reserved'] is True and event['code']=='WEB_PUBLICATION_EVIDENCE_INVALID'
 
 
 @pytest.mark.parametrize('outcome',['published_visible','owned_error'])

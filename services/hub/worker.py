@@ -8,6 +8,7 @@ import logging
 from .errors import HubError, PublishUnknown, ResourceDeferred, YouTubeReadinessDeferred, LeaseLost
 from .locks import exclusive
 from .outcomes import JobOutcome
+from .sqlite_writes import diagnostic, is_busy
 
 # Unexpected exceptions in these acquisition types are resumable: their handlers
 # never publish and their downloads continue from retained partials. Publishing
@@ -40,12 +41,18 @@ class Worker:
             while not stop.wait(min(30, self.settings.config['lease_seconds'] / 3)):
                 if not self.store.heartbeat(job, self.settings.config['lease_seconds']):
                     raise LeaseLost()
-                self.store.beat('worker:' + job['queue'])
-        except Exception:
+                try:
+                    self.store.beat('worker:' + job['queue'])
+                except sqlite3.OperationalError as error:
+                    if not is_busy(error):
+                        raise
+                    diagnostic('service_beat_after_lease_renewed', error, job=job)
+        except Exception as error:
             # Fail closed on failed renewal, including SQLite errors. Do not
             # print exception values or allow a returned handler to commit.
             if lost is not None:
                 lost.set()
+            diagnostic('job_lease_renewal', error, job=job)
             logging.getLogger(__name__).error('WORKER_LEASE_RENEWAL_FAILED')
 
     def _defer_resource_busy(self, job):
@@ -176,6 +183,7 @@ class Worker:
                 logging.getLogger(__name__).error('WORKER_LOCK_IO_ERROR')
             return False
         except sqlite3.Error as exc:
+            diagnostic('worker_cycle', exc, job=locals().get('job'))
             code = getattr(exc, 'sqlite_errorcode', 0)
             label = 'SQLITE_BUSY' if code & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) else 'SQLITE_UNAVAILABLE'
             logging.getLogger(__name__).error(label)

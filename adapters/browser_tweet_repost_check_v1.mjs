@@ -1,4 +1,5 @@
 // Inspect the control and open its native editor once. Never final-send/fill/upload.
+import {captionBinding,sourceMatcher} from './tweet_caption.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -24,7 +25,7 @@ export function validateRepostSpec(spec){
    !/^https:\/\/x\.com\/(?:example_handle_a|example-channel-b)\/status\/\d{1,30}$/.test(spec.source_url||'')||
    !/^\d{1,30}$/.test(spec.source_id||'')||!spec.source_url.endsWith('/'+spec.source_id)||
    typeof spec.target_name!=='string'||!spec.target_name.trim()||spec.target_name.length>200||
-   typeof spec.caption!=='string'||spec.caption.length>10000||!spec.caption.includes(spec.source_url)||
+   typeof spec.caption!=='string'||spec.caption.length>10000||!captionBinding(spec.caption,spec.source_url)||
    spec.caption_sha256!==hash(spec.caption)||!Number.isFinite(spec.not_before)||Date.now()/1000<spec.not_before||
    spec.not_before!==spec.submission_recorded_at+300)throw new Error('TWEET_REPOST_SPEC_INVALID');
  return spec;
@@ -36,7 +37,7 @@ export function isOpenedRepostEditor(d,spec){
    d.editor_controls?.length===1&&d.editor_controls[0].tag==='DIV'&&d.editor_controls[0].contenteditable==='true'&&
    d.editor_controls[0].classes?.includes('bili-rich-textarea__inner')&&
    d.reference?.author_text==='@'+spec.target_name&&norm(d.reference.text||'').includes(norm(spec.caption))&&
-   (d.reference.text||'').includes(spec.source_url)&&d.final_controls?.length===1&&
+   sourceMatcher(spec.source_url).test(d.reference.text||'')&&d.final_controls?.length===1&&
    d.final_controls[0].tag==='DIV'&&d.final_controls[0].text==='发布'&&
    d.final_controls[0].classes?.includes('bili-dyn-share-publishing__action')&&d.final_controls[0].classes?.includes('launcher');
  }
@@ -76,7 +77,8 @@ async function protection(page){
 export async function observeRepostControl(page,spec,folder,{accountURL='https://t.bilibili.com/',readinessMs=20000,requestSHA=digest(spec),intentFile=path.join(folder,'dialog-open-intent.json')}={}){
  validateRepostSpec(spec);await fs.mkdir(folder,{recursive:true,mode:0o700});
  if(await fs.realpath(folder)!==path.resolve(folder))throw new Error('EVIDENCE_PATH_INVALID');
- let response,status='ui_unrecognized',account=null,control=[],binding={exact_dynamic:false,caption:false,source_url:false,author_uid:false,author_name:false},guards=null;
+ const sourceKey=captionBinding(spec.caption,spec.source_url).key, sourcePattern=sourceMatcher(spec.source_url);
+ let response,status='ui_unrecognized',account=null,control=[],binding={exact_dynamic:false,caption:false,[sourceKey]:false,author_uid:false,author_name:false},guards=null;
  let observedText='',httpStatus=null,clicks=0,authorClicks=0,authorIdentity=null,scrolled=false,beforeScreenshot=null;
  let probe={control_click_attempted:false,final_send_clicks:0,outcome:'not_attempted',dialogs:[],messages:[]};
  async function image(name,target=page){const bytes=await target.screenshot({fullPage:false,timeout:10000}),file=path.join(folder,name);const h=await fs.open(file,'wx',0o600);try{await h.writeFile(bytes);await h.sync();}finally{await h.close();}return {file,bytes:bytes.length,sha256:hash(bytes)};}
@@ -115,13 +117,13 @@ export async function observeRepostControl(page,spec,folder,{accountURL='https:/
  if(page.url().includes('passport.bilibili.com')||await page.getByText('登录',{exact:true}).first().isVisible().catch(()=>false)){status='auth_required';return finish();}
  if(httpStatus===401||httpStatus===403){status='http_denied';return finish();}
  binding.exact_dynamic=dynamicURL(page.url(),spec.external_id);
- const cards=page.locator('.bili-dyn-item:visible').filter({hasText:spec.source_url});
+ const cards=page.locator('.bili-dyn-item:visible').filter({hasText:sourcePattern});
  try{await cards.first().waitFor({state:'visible',timeout:readinessMs});}catch{}
  if(await cards.count()!==1||!binding.exact_dynamic){status=await cards.count()>1?'ui_unrecognized':'dynamic_not_found';return finish();}
  const card=cards;observedText=(await card.innerText()).slice(0,16000);
- binding.caption=norm(observedText).includes(norm(spec.caption));binding.source_url=observedText.includes(spec.source_url);
+ binding.caption=norm(observedText).includes(norm(spec.caption));binding[sourceKey]=sourcePattern.test(observedText);
  binding.author_name=(await Promise.all((await card.getByText(spec.target_name,{exact:true}).all()).map(e=>e.isVisible()))).filter(Boolean).length===1;
- if(!binding.caption||!binding.source_url||!binding.author_name){status='ui_unrecognized';return finish();}
+ if(!binding.caption||!binding[sourceKey]||!binding.author_name){status='ui_unrecognized';return finish();}
  const named=(await card.getByText(spec.target_name,{exact:true}).all());const namedVisible=[];
  for(const e of named)if(await e.isVisible())namedVisible.push(e);
  if(namedVisible.length!==1){status='ui_unrecognized';return finish();}
@@ -168,7 +170,7 @@ export async function observeRepostControl(page,spec,folder,{accountURL='https:/
    observedText=await card.innerText();
    const authorCount=(await Promise.all((await card.getByText(spec.target_name,{exact:true}).all()).map(e=>e.isVisible()))).filter(Boolean).length;
    if(await card.count()!==1||!dynamicURL(page.url(),spec.external_id)||!norm(observedText).includes(norm(spec.caption))||
-     !observedText.includes(spec.source_url)||authorCount!==1){status='author_navigation_unconfirmed';return finish();}
+     !sourcePattern.test(observedText)||authorCount!==1){status='author_navigation_unconfirmed';return finish();}
    authorIdentity.returned_dynamic_url=safeURL(page.url());authorIdentity.return_binding_verified=true;binding.author_uid=true;
   }catch{status='author_navigation_unconfirmed';return finish();}
  }

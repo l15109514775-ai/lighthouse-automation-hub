@@ -15,8 +15,8 @@ OWNED = {
               'tweet_web_reconcile', 'tweet_machine_publish',
               'tweet_machine_reconcile', 'x_official_media_ingest_v1',
               'x_official_cached_reparse_v1', 'tweet_repost_check_v1'},
-    'video': {'youtube_discovery', 'video_process', 'youtube_download'},
-    'system': {'maintenance', 'backup', 'cleanup', 'youtube_feed',
+    'video': {'video_process', 'youtube_download'},
+    'system': {'youtube_discovery', 'maintenance', 'backup', 'cleanup', 'youtube_feed',
                'youtube_live_monitor', 'bilibili_reconcile', 'bilibili_token_check'},
 }
 

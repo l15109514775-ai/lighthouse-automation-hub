@@ -60,10 +60,19 @@ class Maintenance:
                 if container.get('state')!='running' or container.get('health')=='unhealthy':
                     self.store.event('pipeline.stalled',{'queue':'system','service':container.get('name'),
                         'code':'CONTAINER_UNHEALTHY'},dedup_key='container:' + str(container.get('name')))
-        for row in self.store.query('''SELECT j.queue,MIN(j.created_at) oldest FROM jobs j JOIN pipelines p ON p.name=j.queue
-              WHERE j.state IN ('pending','retry_scheduled') AND p.paused=0 GROUP BY j.queue'''):
-            if now - row['oldest'] > 7200:
-                self.store.event('pipeline.stalled', {'queue': row['queue']}, dedup_key='stalled:' + row['queue'])
+        # A retry held for a future check has not started its queue wait.
+        # The access gate pauses acquisition only. Publication and reconciliation
+        # on the same physical queue must still be observed.
+        for row in self.store.query('''SELECT DISTINCT j.queue FROM jobs j JOIN pipelines p ON p.name=j.queue
+              WHERE j.state IN ('pending','retry_scheduled') AND p.paused=0
+                AND j.next_run<? AND j.updated_at<? AND j.created_at<?
+                AND NOT (j.queue='video' AND j.policy_version='replay-fifo-v4'
+                    AND j.job_type IN ('youtube_replay_download_v4','youtube_replay_plan_v4',
+                       'youtube_replay_readiness_v4','youtube_replay_refresh_v4','rss_track_check_v2')
+                    AND EXISTS(SELECT 1 FROM youtube_acquisition_access WHERE singleton=1 AND paused=1))''',
+                (now-7200,now-7200,now-7200)):
+            self.store.event('pipeline.stalled', {'queue': row['queue'],'code':'QUEUE_OVERDUE'},
+                             dedup_key='stalled:' + row['queue'])
         from .events import Events
         return {'monitor': 'checked', 'youtube_discovery': discovery,
                 'events':Events(self.settings, self.store).dispatch()}

@@ -16,6 +16,7 @@ from services.hub.archive_source_retention_v2 import ArchiveSourceRetentionV2
 from services.hub.db import encode
 from services.hub.errors import HubError
 from test_archive_source_retention_v2 import acceptance
+from conftest import inject_legacy_receipt
 from test_cloudbase_backup_runtime import unpack_bundle,environment,cached_user_receipt_fixture
 
 
@@ -434,7 +435,7 @@ def test_native_repost_never_broadens_owner_or_loses_integrity(reposted,change):
     elif change in ('wrong_action','wrong_principal'):
         with f.store.transaction() as db:db.execute('UPDATE audit SET '+('action' if change=='wrong_action' else 'principal')+'=? WHERE target=?',('wrong',f.check))
     elif change=='bad_publication':
-        with f.store.transaction() as db:db.execute("UPDATE publications SET account_id='site_uid:1' WHERE job_id=?",(f.job,))
+        with f.store.transaction() as db:inject_legacy_receipt(db,"UPDATE publications SET account_id='site_uid:1' WHERE job_id=?",(f.job,))
     elif change in ('bad_parent','bad_manifest','bad_caption'):
         f.request[{'bad_parent':'submission_job_id','bad_manifest':'manifest_sha256','bad_caption':'caption'}[change]]='changed';f.persist()
     elif change in ('bad_raw_request','send_action','cross_attempt','arbitrary_file'):

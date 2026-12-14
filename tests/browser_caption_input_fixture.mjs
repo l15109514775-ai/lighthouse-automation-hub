@@ -14,6 +14,8 @@ const cases=[
  ['markup-and-entities','<b>字面文本</b> &amp; &lt;\n"双引号" \'单引号\''],
 ];
 let external=0;const passed=[],origin='https://t.bilibili.com',ownedURL=origin+'/__owned-caption-fixture';
+// Windows CF_UNICODETEXT uses CRLF; the editor checks below still require exact LF text.
+const clipboardText=value=>process.platform==='win32'?value.replaceAll('\r\n','\n'):value;
 const browser=await chromium.launch({headless:true});
 try{
  const page=await browser.newPage({viewport:{width:1000,height:800}});
@@ -45,11 +47,11 @@ try{
   assert.deepEqual(actions,[['grant',['clipboard-read','clipboard-write'],{origin}],['click'],
    ['press','Control+A'],['press','Backspace'],['click'],['press','Control+V']]);
   assert.equal(await body.innerText(),caption,name);
-  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),caption,name+' plaintext clipboard');
+  assert.equal(clipboardText(await page.evaluate(()=>navigator.clipboard.readText())),caption,name+' plaintext clipboard');
   await page.locator('#unrelated').focus();
   assert.equal(await body.innerText(),caption,name+' after blur');
   const paste=await page.evaluate(()=>window.ownedPasteEvents.at(-1));
-  assert.deepEqual(paste,{trusted:true,text:caption,types:['text/plain']},name+' native plaintext paste');
+  assert.deepEqual({...paste,text:clipboardText(paste.text)},{trusted:true,text:caption,types:['text/plain']},name+' native plaintext paste');
   assert.equal(await body.locator('script,img,b').count(),0);
   assert.equal(await page.evaluate(()=>window.ownedInjected),false);
   assert.equal(await page.locator('#unrelated').inputValue(),'Keep owned title');

@@ -34,7 +34,7 @@ PROVIDER=legacy.PROVIDER
 def clear_stream_player_guard(response):
     """Keep access restrictions; defer license availability to stream selection.
 
-    In pinned yt-dlp 2026.10.26, a format's drmFamilies determines has_drm.
+    In pinned yt-dlp 2026.11.23, a format's drmFamilies determines has_drm.
     Response-wide licenseInfos can accompany clear formats. It is therefore
     insufficient to reject every stream before the ordinary extractor runs.
     select_highest still requires explicit has_drm=False for both exact tracks;
@@ -202,6 +202,7 @@ def resume_http_stats(store,job,binding,folder):
     ledger=store.query('SELECT COALESCE(SUM(units),0) n FROM api_calls WHERE provider=? AND job_id=?',(PROVIDER,job['job_id']))[0]['n']
     if type(ledger) is not int or not 0<=ledger<=limit:raise HubError('YOUTUBE_HIGHEST_REQUEST_LIMIT',review=True)
     snapshots=[];prior_hashes={}
+    needs_original='pretransfer_replan_v1' in (job.get('result') or {})
     names=[file for file in folder.iterdir() if file.name in ('download-result.json','progress.json') or
         re.fullmatch(r'failure-before-attempt-[0-9]{1,3}\.json',file.name)]
     if len(names)>16:raise HubError('YOUTUBE_HIGHEST_HTTP_HISTORY_INVALID',review=True)
@@ -213,19 +214,29 @@ def resume_http_stats(store,job,binding,folder):
         except (OSError,ValueError):raise HubError('YOUTUBE_HIGHEST_HTTP_HISTORY_INVALID',review=True) from None
         file_plan=value.get('source_plan') if isinstance(value,dict) else None
         file_plan_digest=digest(file_plan) if isinstance(file_plan,dict) else None
-        if file_plan_digest not in history_plans:raise HubError('YOUTUBE_HIGHEST_HTTP_HISTORY_INVALID',review=True)
+        expected_limit=request_limits.get(file_plan_digest)
+        if file_plan_digest not in history_plans:
+            # Only a sealed, pre-media V4 failure may use the former plan.
+            # Selection, progress, and all new HTTP calls use the new plan.
+            if (isinstance(value,dict) and revision is None and
+                    (job.get('result') or {}).get('pretransfer_replan_v1')):
+                from services.hub.pretransfer_replan import historical_limit
+                expected_limit=historical_limit(store,job,binding,file.name,value)
+            if expected_limit is None:raise HubError('YOUTUBE_HIGHEST_HTTP_HISTORY_INVALID',review=True)
+            needs_original=False
         http=value.get('http',{})
         if not isinstance(http,dict):raise HubError('YOUTUBE_HIGHEST_HTTP_HISTORY_INVALID',review=True)
         requests=http.get('requests');body_bytes=http.get('response_bytes')
         accounted=http.get('accounted_probe_call_ids',[])
         kinds=http.get('response_kinds',{})
         if (http.get('provider')!=PROVIDER or http.get('budget_history_reset') is not False or
-                http.get('request_limit')!=request_limits[file_plan_digest] or type(requests) is not int or not 0<=requests<=ledger or
+                http.get('request_limit')!=expected_limit or type(requests) is not int or not 0<=requests<=ledger or
                 type(body_bytes) is not int or not 0<=body_bytes<=byte_limit or
                 not isinstance(accounted,list) or len(accounted)>1 or any(not isinstance(call,str) or not re.fullmatch(r'[0-9a-f-]{36}',call) for call in accounted) or
                 not isinstance(kinds,dict) or any(k not in ('manifest','media','json','html','javascript','other') or type(v) is not int or not 0<=v<=requests for k,v in kinds.items())):
             raise HubError('YOUTUBE_HIGHEST_HTTP_HISTORY_INVALID',review=True)
         snapshots.append(http);prior_hashes[hashlib.sha256(raw).hexdigest()]=http
+    if needs_original:raise HubError('YOUTUBE_HIGHEST_HTTP_HISTORY_INVALID',review=True)
     base=max(snapshots,key=lambda item:(item['requests'],item['response_bytes'])) if snapshots else {
         'requests':0,'response_bytes':0,'response_kinds':{},'accounted_probe_call_ids':[]}
     if any(item['response_bytes']>base['response_bytes'] for item in snapshots):
@@ -567,9 +578,13 @@ def child_download(ticket,*,service_type=YouTubeHighestDownload,folder_fn=checke
             last_progress=time.monotonic();atomic_json(folder/'progress.json',{'version':version_label,'checked_at':time.time(),
                 'format_id':message.get('info_dict',{}).get('format_id'),'status':message.get('status'),
                 'downloaded_bytes':message.get('downloaded_bytes'),'total_bytes':message.get('total_bytes'),'http':stats,'source_plan':plan})
+    preview_images_only=False
     class Log:
         def debug(self,*a):pass
-        def warning(self,*a):pass
+        def warning(self,message,*args):
+            nonlocal preview_images_only
+            if 'only images are available' in str(message).lower():
+                preview_images_only=True
         def error(self,*a):pass
     class YoutubeIE(BaseYoutubeIE):
         def _extract_player_response(self,*a,**k):
@@ -763,7 +778,12 @@ def child_download(ticket,*,service_type=YouTubeHighestDownload,folder_fn=checke
     except (OSError,http.client.HTTPException):error={'error_code':'YOUTUBE_DOWNLOAD_NETWORK_ERROR','retryable':True,'review':False}
     except Exception as exc:
         text=str(exc).lower();restricted=any(x in text for x in ('403','sign in','captcha','not a bot','age-restrict','country','drm','po token'))
-        error={'error_code':'YOUTUBE_DOWNLOAD_ACCESS_RESTRICTED' if restricted else 'YOUTUBE_HIGHEST_EXTRACTION_FAILED','retryable':False,'review':True}
+        code='YOUTUBE_HIGHEST_EXTRACTION_FAILED'
+        if restricted:
+            code='YOUTUBE_DOWNLOAD_ACCESS_RESTRICTED'
+        elif preview_images_only and 'requested format is not available' in text:
+            code='YOUTUBE_ONLY_PREVIEW_IMAGES_AVAILABLE'
+        error={'error_code':code,'retryable':False,'review':True}
     if access is not None:
         access.trip(error['error_code'],job['job_id'])
         access_state=access.status()

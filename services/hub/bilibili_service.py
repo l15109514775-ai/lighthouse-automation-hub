@@ -4,7 +4,7 @@ import time
 from adapters.bilibili import BilibiliOfficial
 from .errors import HubError, PublishUnknown
 from .outcomes import JobOutcome
-from .publishing import Publishing
+from .publishing import PENDING_VIDEO_FROM, Publishing
 from .db import encode
 
 
@@ -41,16 +41,14 @@ class BilibiliService:
                           result.get('error_code'))
 
     def reconcile(self,job):
-        pending=self.store.query('''SELECT p.* FROM publications p JOIN jobs j ON j.job_id=p.job_id
-            WHERE p.platform='bilibili' AND p.kind='video' AND (p.state IN ('dispatching','unknown','awaiting_moderation','upload_pending')
-                OR j.state='publish_unknown') ORDER BY p.updated_at LIMIT 20''')
+        pending=self.store.query('SELECT p.*'+PENDING_VIDEO_FROM+' ORDER BY p.updated_at LIMIT 20')
         counts={}
         for row in pending:
             parent=self.store.get(row['job_id'])
             if parent['state']=='processing' and (parent.get('lease_until') or 0)>time.time():
                 continue
             try:
-                result=self.publisher.reconcile(row['idempotency_key'])
+                result=self.publisher.reconcile(row['idempotency_key'],expected=row)
                 state=result['state']
                 code=result.get('error_code')
             except PublishUnknown:
@@ -62,12 +60,23 @@ class BilibiliService:
                 result={'state':state,'error_code':code}
             with self.store.transaction() as db:
                 changed=db.execute('''UPDATE jobs SET state=?,error_code=?,result=?,external_publish_id=COALESCE(?,external_publish_id),
-                    updated_at=? WHERE job_id=? AND (state!='processing' OR lease_until<?)''',
+                    updated_at=?,lease_owner=NULL,lease_until=NULL
+                    WHERE job_id=? AND state=? AND updated_at=? AND state!='completed'
+                    AND (state!='processing' OR lease_until<?)
+                    AND (external_publish_id IS NULL OR ? IS NULL OR external_publish_id=?)
+                    AND EXISTS(SELECT 1 FROM publications p WHERE p.idempotency_key=? AND p.job_id=jobs.job_id
+                               AND p.platform='bilibili' AND p.kind='video' AND p.account_id=?
+                               AND p.source_platform=jobs.source_platform AND p.source_id=jobs.source_id
+                               AND p.state=? AND p.external_id IS ? AND (? IS NOT NULL OR p.updated_at=?))''',
                     (state,code,encode({**parent['result'],'publication':result}),result.get('external_id'),
-                     time.time(),parent['job_id'],time.time())).rowcount
-                if changed:
-                    db.execute('INSERT INTO audit(at,principal,action,target,outcome) VALUES(?,?,?,?,?)',
-                        (time.time(),'scheduler','reconcile_publication',row['idempotency_key'],state))
+                     time.time(),parent['job_id'],parent['state'],parent['updated_at'],time.time(),
+                     result.get('external_id'),result.get('external_id'),row['idempotency_key'],row['account_id'],
+                     state if result.get('external_id') else row['state'],result.get('external_id') or row['external_id'],
+                     result.get('external_id'),row['updated_at'])).rowcount
+                if not changed:
+                    continue
+                db.execute('INSERT INTO audit(at,principal,action,target,outcome) VALUES(?,?,?,?,?)',
+                    (time.time(),'scheduler','reconcile_publication',row['idempotency_key'],state))
             if state in ('auth_expired','awaiting_review','publish_unknown','failed'):
                 event='auth.expired' if state=='auth_expired' else 'task.failed' if state=='failed' else 'review.required'
                 self.store.event(event,{'job_id':parent['job_id'],'code':code},

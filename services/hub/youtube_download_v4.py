@@ -5,6 +5,7 @@ import hashlib,json,math,os,re,time,tomllib,uuid
 from pathlib import Path
 
 from adapters.media_tools import inspect_media
+from adapters import youtube_rss_replay as rss
 from .db import encode
 from .errors import HubError,ResourceDeferred
 from .evidence import sha256_file
@@ -113,7 +114,7 @@ class YouTubeWholeReplayDownload:
         if self._binding(job)[1]!=binding:fail('YOUTUBE_WHOLE_BINDING_CHANGED')
     def check_media_start(self,job,binding):
         self.check_binding(job,binding)
-        if not 0<=time.time()-self._row(job['source_id'])['last_api_check']<=300:
+        if not 0<=time.time()-rss.checked_at(self._row(job['source_id']))<=300:
             raise HubError('YOUTUBE_WHOLE_FRESH_SOURCE_REQUIRED',retryable=True,retry_after=15)
     def _row(self,ident):
         rows=self.store.query('SELECT * FROM youtube_videos WHERE video_id=?',(ident,))
@@ -127,37 +128,40 @@ class YouTubeWholeReplayDownload:
         self.fifo.observed_identity(c,row,fp)
         if binding['official_identity_sha256']!=c['identity_sha256']:fail('YOUTUBE_WHOLE_OFFICIAL_SOURCE_CHANGED')
         requested=False
-        if not 0<=time.time()-row['last_api_check']<=300:
-            key=os.getenv('YOUTUBE_API_KEY')
-            if not key:fail('YOUTUBE_CREDENTIAL_REQUIRED')
-            http=self.http
-            if http is None:
-                from adapters.http import ProviderHTTP
-                from .budget import Budget
-                http=ProviderHTTP(Budget(self.store,self.settings.config['budgets']))
-            value=http.request('youtube','GET','https://www.googleapis.com/youtube/v3/videos',
-                params={'key':key,'part':'snippet,contentDetails,liveStreamingDetails,status','id':ident},job_id=job['job_id'])
+        if not 0<=time.time()-rss.checked_at(row)<=300:
+            if row['source_api']==rss.SOURCE:
+                value={'items':[rss.refresh(json.loads(row['metadata']))]}
+            else:
+                key=os.getenv('YOUTUBE_API_KEY')
+                if not key:fail('YOUTUBE_CREDENTIAL_REQUIRED')
+                http=self.http
+                if http is None:
+                    from adapters.http import ProviderHTTP
+                    from .budget import Budget
+                    http=ProviderHTTP(Budget(self.store,self.settings.config['budgets']))
+                value=http.request('youtube','GET','https://www.googleapis.com/youtube/v3/videos',
+                    params={'key':key,'part':'snippet,contentDetails,liveStreamingDetails,status','id':ident},job_id=job['job_id'])
             self.check_binding(job,binding);items=value.get('items') if isinstance(value,dict) else None
             if not isinstance(items,list) or len(items)!=1:fail('YOUTUBE_WHOLE_OFFICIAL_SOURCE_UNAVAILABLE')
-            raw=items[0];observed=time.time();new={**row,'metadata':encode(raw),'last_api_check':observed}
+            raw=items[0];observed=time.time();new={**row,'metadata':encode(raw),'last_api_check':None if row['source_api']==rss.SOURCE else observed}
             try:new.update(title=raw['snippet']['title'],published_at=raw['snippet']['publishedAt'],duration=raw['contentDetails']['duration'],
                 actual_start=raw['liveStreamingDetails']['actualStartTime'],actual_end=raw['liveStreamingDetails']['actualEndTime'])
             except (KeyError,TypeError):fail('YOUTUBE_WHOLE_OFFICIAL_SOURCE_CHANGED')
             self.fifo.observed_identity(c,new,fp)
             with self.store.transaction() as db:
                 db.execute('UPDATE youtube_videos SET metadata=?,last_api_check=?,title=?,published_at=?,duration=?,actual_start=?,actual_end=? WHERE video_id=?',
-                    (new['metadata'],observed,new['title'],new['published_at'],new['duration'],new['actual_start'],new['actual_end'],ident))
+                    (new['metadata'],new['last_api_check'],new['title'],new['published_at'],new['duration'],new['actual_start'],new['actual_end'],ident))
             row=new;requested=True
-        if not 0<=time.time()-row['last_api_check']<=300:fail('YOUTUBE_WHOLE_FRESH_SOURCE_REQUIRED')
+        if not 0<=time.time()-rss.checked_at(row)<=300:fail('YOUTUBE_WHOLE_FRESH_SOURCE_REQUIRED')
         from adapters.ytdlp_whole_v4 import folder
         area=folder(self.settings,job['job_id'],planning=self.METADATA_ONLY);file=area/('official-source-'+str(uuid.uuid4())+'.json')
         body={'version':'youtube-official-acquisition-source-v4','job_id':job['job_id'],'source_id':ident,
-            'observed_at':row['last_api_check'],'official_raw':json.loads(row['metadata']),'identity_sha256':binding['official_identity_sha256'],
-            'new_api_request':requested,'human_review':False,'publication_authorized':False}
+            'observed_at':rss.checked_at(row),'official_raw':json.loads(row['metadata']),'identity_sha256':binding['official_identity_sha256'],
+            'new_api_request':requested and row['source_api']!=rss.SOURCE,**({'source_api':rss.SOURCE,'new_watch_request':requested} if row['source_api']==rss.SOURCE else {}),'human_review':False,'publication_authorized':False}
         observation=self.fifo.observed_identity(c,row,fp)[2]
         if observation['duration_delta_seconds']!=0:body['duration_identity_observation']=observation
         atomic_json(file,body);file.chmod(0o600);raw=file.read_bytes()
-        return {'file':str(file),'sha256':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'observed_at':row['last_api_check']}
+        return {'file':str(file),'sha256':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'observed_at':rss.checked_at(row)}
 
     def asset(self,asset,binding):
         try:
@@ -180,6 +184,12 @@ class YouTubeWholeReplayDownload:
         def check():self.check_binding(job,binding)
         from adapters.ytdlp_whole_v4 import WholeReplayDownloader,folder,needed_disk
         reusable=('verified','parts_verified')+ (('single_output_verified_v5',) if binding['planning_policy'].get('prefer_single_whole_passthrough_v5') is True else ())
+        from .verified_replay_resume import KEY as RESUME_KEY
+        if RESUME_KEY in current['result']:
+            marker=current['result'][RESUME_KEY]
+            if (not isinstance(marker,dict) or marker.get('state')!='consumed' or not old or old.get('state') not in reusable
+                    or (old.get('source_asset') or {}).get('sha256')!=(marker.get('permit') or {}).get('source_sha256')):
+                fail('YOUTUBE_VERIFIED_LOCAL_RESUME_EVIDENCE_CHANGED')
         if old and old.get('state') in reusable:
             asset=self.asset(old['source_asset'],binding);state=deepcopy(old)
         else:
@@ -188,6 +198,12 @@ class YouTubeWholeReplayDownload:
             self.store.checkpoint(job,'youtube_whole_acquiring',{**job['result'],STATE:state})
             try:acquired=(self.downloader_factory or WholeReplayDownloader)(self.settings).acquire(job,binding,check=check)
             except HubError as exc:
+                if exc.code=='YOUTUBE_WHOLE_FRESH_INVENTORY_CHANGED' and job['attempts']==1:
+                    from .pretransfer_replan import replan, REPLANNED
+                    replan(self,job)
+                    # Yield the lease. The regular worker must re-observe both
+                    # source and inventory before writing any media bytes.
+                    raise HubError(REPLANNED,retryable=True,retry_after=30) from None
                 if exc.code=='DISK_LOW':raise WholeResourceDeferredV4(required_free_bytes=needed_disk(folder(self.settings,job['job_id']),binding)+binding['planning_policy']['disk_floor_bytes'],binding_sha256=digest(binding)) from None
                 if exc.code=='API_BUDGET_EXCEEDED':
                     now=datetime.now(timezone.utc);due=(now+timedelta(days=1)).replace(hour=0,minute=0,second=5,microsecond=0)

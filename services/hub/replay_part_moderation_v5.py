@@ -24,6 +24,29 @@ VERSION='replay-part-moderation-v5'
 PAYLOAD_VERSION='replay-part-read-only-lookup-v5'
 TABLE='replay_part_lookup_schedule_v5'
 ATTEMPTS='replay_part_lookup_attempts_v5'
+PLAYER_TIMEOUTS=('REPLAY_PART_NEAR_END_SEEK_UNKNOWN','REPLAY_PART_NEAR_END_PLAY_UNKNOWN')
+PLAYER_TIMEOUT_LIMIT=3
+WAIT_REASONS={
+    'public_inventory_incomplete':'REPLAY_DRAFT_PUBLIC_INVENTORY_INCOMPLETE',
+    'publication_not_observed':'REPLAY_LATER_PUBLICATION_NOT_OBSERVED',
+    'public_result_not_ready':'REPLAY_LATER_PUBLIC_NOT_READY',
+}
+MANAGER_REASONS=('REPLAY_LATER_MANAGER_LIST_UNSTABLE','REPLAY_LATER_MANAGER_PAGE_LIMIT',
+                 'REPLAY_LATER_MANAGER_PAGINATION_INCOMPLETE')
+
+
+def _lookup_round(root,parent,state):
+    folder=root/'media'/parent['job_id']/'replay-browser-part-v5'/state['attempt_id']/'later-lookups-v2'
+    if folder.resolve()!=folder:fail('REPLAY_PART_LOOKUP_EVIDENCE_INVALID')
+    seen={p.name for p in folder.iterdir()} if folder.exists() else set()
+    return folder,seen,(time.time_ns()//1_000_000)/1000
+
+
+def _waiting_reason(native):
+    state=native.get('state')
+    if state=='public_inventory_incomplete' and native.get('manager_reason') in MANAGER_REASONS:
+        return native['manager_reason']
+    return WAIT_REASONS.get(state,'REPLAY_PART_LOOKUP_NOT_OBSERVED') if isinstance(state,str) else 'REPLAY_PART_LOOKUP_NOT_OBSERVED'
 
 def fail(code):raise HubError(code,review=True)
 def limits(settings):
@@ -124,57 +147,80 @@ class LookupService(ReplayPartVideoWeb):
         try:return self.record_result(LOOKUP_PRINCIPAL,context[0]['job_id'],observation,lookup=True,result_reference=result_reference)
         finally:self._lookup_job=None
 
-    def record_publication_candidate(self,child,reason):
-        """Persist a manager-published BV even when only player verification failed."""
-        context,_=lookup_context(self.settings,self.store,self,child)
-        parent,binding,state,pub,_,_=context
-        folder=self.settings.root/'media'/parent['job_id']/'replay-browser-part-v5'/state['attempt_id']/'later-lookups-v2'
-        files=sorted(folder.glob('*/publication-observed.json'),key=lambda p:p.stat().st_mtime,reverse=True)
-        if not files:
-            return None
-        path=files[0]
-        if path.is_symlink() or path.resolve()!=path:fail('REPLAY_PART_PUBLICATION_EVIDENCE_PATH')
-        try:body=json.loads(path.read_text('utf-8'))
-        except (OSError,ValueError):fail('REPLAY_PART_PUBLICATION_EVIDENCE_INVALID')
-        bv=body.get('external_id') if isinstance(body,dict) else None
-        if (body.get('version')!='replay-part-publication-observed-v5' or not isinstance(bv,str) or
-                not re.fullmatch('BV[A-Za-z0-9]{10}',bv)):
-            fail('REPLAY_PART_PUBLICATION_EVIDENCE_INVALID')
-        self._lookup_job=child
+    def pending_evidence(self,context,round_,*,pending=None,timeout=None):
+        """Return a hint for the read-only schedule, never a publication receipt.
+
+        The native process creates one UUID directory per lookup. The profile
+        lock covers the snapshot, this RPC and the subsequent file checks.
+        """
+        from .replay_part_public_evidence_v5 import common,manager_video_url,title_display_matches,video_url
+        from .replay_video_web import _timestamp
+        parent,binding,state,_,_,_=context
+        root=self.settings.root
+        base=self._native_base(parent,binding,state)
+        folder,existing,started=round_
+        now=time.time()
+        def check(condition):
+            if not condition:fail('REPLAY_PART_LOOKUP_EVIDENCE_INVALID')
+        def scoped(value,*,seek=False):
+            common(base,value,now,_timestamp,allow_seek=seek)
+            check(_timestamp(value['observed_at'])>=started)
         try:
-            now=time.time();child_job=self.store.get(parent['job_id'])
-            with self.store.transaction() as db:
-                current=db.execute('SELECT state,external_publish_id FROM jobs WHERE job_id=?',(parent['job_id'],)).fetchone()
-                if not current or current['external_publish_id'] not in (None,bv):fail('REPLAY_PART_PUBLICATION_CANDIDATE_CHANGED')
-                db.execute("UPDATE publications SET state='awaiting_moderation',external_id=?,external_url=?,updated_at=? "
-                           "WHERE job_id=? AND idempotency_key=? AND state IN ('unknown','dispatching') AND external_id IS NULL",
-                           (bv,'https://www.bilibili.com/video/'+bv,now,parent['job_id'],state['key']))
-                db.execute("UPDATE replay_part_children_v5 SET state='awaiting_moderation',external_id=? "
-                           "WHERE child_job_id=? AND idempotency_key=? AND state IN ('unknown','dispatching')",
-                           (bv,parent['job_id'],state['key']))
-                result=child_job['result'] or {}
-                observation={'version':'replay-part-publication-observation-v5','external_id':bv,
-                             'external_url':'https://www.bilibili.com/video/'+bv,'reason':reason,
-                             'complete_part_playability_verified':False,
-                             'evidence':{'file':str(path),'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}}
-                result['publication_observation']=observation
-                db.execute('UPDATE jobs SET external_publish_id=?,stage=?,error_code=?,result=?,updated_at=? '
-                           'WHERE job_id=? AND state=?',
-                           (bv,'replay_part_platform_published_completeness_unverified',reason,
-                            encode(result),now,parent['job_id'],parent['state']))
-                group=self.store.get(binding['parent_job_id'])
-                group_result=group['result'] or {}
-                group_result['publication_observation']=observation
-                db.execute('UPDATE jobs SET state=?,stage=?,error_code=?,result=?,updated_at=? WHERE job_id=? AND state=?',
-                           ('awaiting_review','replay_parts_platform_published_completeness_pending',
-                            'REPLAY_PART_PUBLIC_VERIFICATION_PENDING',encode(group_result),now,
-                            binding['parent_job_id'],group['state']))
-                db.execute('INSERT INTO audit(at,principal,action,target,outcome) VALUES(?,?,?,?,?)',
-                           (now,LOOKUP_PRINCIPAL,'replay_part_publication_candidate',parent['job_id'],
-                            encode({'external_id':bv,'reason':reason,'evidence':str(path)})))
-            return observation
-        finally:
-            self._lookup_job=None
+            check(folder.resolve()==folder)
+            output,=(p for p in folder.iterdir() if p.name not in existing)
+            check(output.resolve()==output and output.is_dir() and str(uuid.UUID(output.name))==output.name)
+            if timeout is not None:
+                check(timeout in PLAYER_TIMEOUTS)
+                obs,proof=document(root,output/'publication-observed.json')
+                scoped(obs,seek=True)
+                check(obs['version']=='replay-part-publication-observed-v5' and obs['player_seeks']==1
+                      and obs['reason']==timeout)
+                bv=obs['external_id']
+                check(isinstance(bv,str) and video_url(obs['visible_dom']['url'],bv))
+            else:
+                obs=pending['result_observation']
+                scoped(obs)
+                bv=obs['candidate_external_id']
+                check(obs['version']=='replay-part-native-pending-observation-v5'
+                      and obs['state']==pending['state']=='awaiting_moderation'
+                      and obs['manager_observation']==pending['manager_observation']
+                      and pending['candidate_external_id']==bv and obs['public_accessible'] is False
+                      and obs['server_file_hash_verified'] is False and obs['human_review'] is False)
+                proof=obs['manager_observation']
+            check(bv is None or (isinstance(bv,str) and re.fullmatch('BV[A-Za-z0-9]{10}',bv)))
+            manager=reference_body(root,obs['manager_observation'],expected=output/'manager-row.json')
+            scoped(manager)
+            known=parent['external_publish_id']
+            dom=manager['visible_dom']
+            check(manager['version']=='replay-native-manager-row-v2' and manager['known_external_id']==known
+                  and known in (None,bv) and dom['url']=='https://member.bilibili.com/platform/upload-manager/article'
+                  and dom['truncated'] is False and 0<len(dom['rows'])<=60)
+            matches=[r for r in dom['rows'] if any(title_display_matches(a.get('text'),binding['metadata']['title'])
+                                                     for a in r['title_links'])]
+            check(len(matches)==1 and matches[0]==manager['selected_row'])
+            row=matches[0]
+            check({'article-card','clearfix','v2'}<=set(row['class'].split())
+                  and row['row_text_truncated'] is False and len(row['title_links'])==len(row['covers'])==1)
+            title,cover=row['title_links'][0],row['covers'][0]
+            check(title['visible'] is cover['visible'] is True and title['tag']==cover['tag']=='A'
+                  and {'name','ellipsis'}<=set(title['class'].split()) and 'cover-wrp' in cover['class'].split())
+            hints={'evidence_sha256':proof['sha256']}
+            if bv is not None:
+                check(manager_video_url(title,bv) and manager_video_url(cover,bv))
+                hints['candidate_external_id']=bv
+            if timeout is None:
+                lines=[v.strip() for v in row['row_text'].splitlines()]
+                labels=[s for s in ('转码中','审核中') if s in lines]
+                check(labels and labels==obs['native_status_labels'])
+                # Moderation may finish while transcoding continues. This is
+                # display evidence only and is never proof of public playback.
+                if '审核通过' in lines and '审核中' not in labels:
+                    labels.append('审核通过')
+                hints['native_status_labels']=labels
+                hints['last_code']='REPLAY_PART_PENDING_MODERATION' if '审核中' in labels else 'REPLAY_PART_PENDING_TRANSCODING'
+            return hints
+        except (HubError,ValueError,OSError,KeyError,AttributeError,TypeError,OverflowError,RecursionError):
+            fail('REPLAY_PART_LOOKUP_EVIDENCE_INVALID')
 
     def record_draft_lookup(self,child,observation,*,result_reference):
         """Save a source-bound native draft location; never complete or resend."""
@@ -261,7 +307,7 @@ def schedule_tick(settings,store,service=None,*,now=None):
                 running=bool(active and active['state'] in ('pending','processing','retry_scheduled'))
                 if now>=row['deadline'] or row['polls_total']>=cfg['total_polls'] and not running:
                     if row['status']!='stalled':
-                        db.execute('UPDATE '+TABLE+" SET status='stalled',next_check=NULL,record=? WHERE parent_job_id=?",(encode({'last_code':'REPLAY_PART_LOOKUP_TIME_OR_POLL_LIMIT'}),parent['job_id']))
+                        db.execute('UPDATE '+TABLE+" SET status='stalled',next_check=NULL,record=? WHERE parent_job_id=?",(encode({**json.loads(row['record']),'last_code':'REPLAY_PART_LOOKUP_TIME_OR_POLL_LIMIT'}),parent['job_id']))
                         store._event(db,'pipeline.stalled',{'job_id':parent['job_id'],'code':'REPLAY_PART_LOOKUP_TIME_OR_POLL_LIMIT'})
                         store._event(db,'task.failed',{'job_id':parent['job_id'],'code':'REPLAY_PART_LOOKUP_TIME_OR_POLL_LIMIT','lookup_only':True})
                     out['stalled'].append(parent['job_id']);continue
@@ -276,7 +322,7 @@ def schedule_tick(settings,store,service=None,*,now=None):
                     child=db.execute('SELECT * FROM jobs WHERE job_id=?',(row['active_child_id'],)).fetchone()
                     if child and child['state'] in ('pending','processing','retry_scheduled'):continue
                     if child and child['state'] in ('auth_expired','awaiting_review'):
-                        db.execute('UPDATE '+TABLE+" SET status='blocked',record=? WHERE parent_job_id=?",(encode({'last_code':child['error_code']}),parent['job_id']));continue
+                        db.execute('UPDATE '+TABLE+" SET status='blocked',record=? WHERE parent_job_id=?",(encode({**json.loads(row['record']),'last_code':child['error_code']}),parent['job_id']));continue
                 if row['next_check'] is None or row['next_check']>now:continue
                 if db.execute("SELECT paused FROM pipelines WHERE name='video'").fetchone()['paused']:continue
                 daily=db.execute("SELECT COUNT(*) FROM jobs WHERE job_type=? AND policy_version=? AND created_at>=? AND created_at<?",(LOOKUP_JOB_TYPE,POLICY,start,end)).fetchone()[0]
@@ -288,7 +334,7 @@ def schedule_tick(settings,store,service=None,*,now=None):
                     (ident,parent['job_id']+':lookup:'+str(number),LOOKUP_JOB_TYPE,now,now,POLICY,encode(payload)))
                 interval=cfg['fast_seconds'] if now-row['first_seen']<3600 else cfg['slow_seconds']
                 db.execute('UPDATE '+TABLE+" SET intent_sha256=?,polls_total=?,active_child_id=?,status='waiting',next_check=?,record=? WHERE parent_job_id=?",
-                    (context[4]['sha256'],number,ident,now+interval,encode({'last_code':None}),parent['job_id']))
+                    (context[4]['sha256'],number,ident,now+interval,row['record'],parent['job_id']))
                 out['scheduled'].append(ident);break
     return out
 
@@ -363,25 +409,44 @@ class LookupHandler:
         if (self.settings.root/'config/bilibili-video-handoff-v5.json').exists():
             from .replay_part_owner_handoff_v5 import record_lookup_handoff
             options['owner_handoff']=lambda body,ref:record_lookup_handoff(service,child,body,ref)
+        evidence={}
+        deferred_error=None
+        player_timeout=None
         with self.browser.session(manifest,assert_lease=check,before_launch=before_launch,**options) as session:
-            try:value=session.operation('lookup',**({'external_id':child['payload']['external_id']} if child['payload']['external_id'] else {}))
+            round_=_lookup_round(self.settings.root,parent,state)
+            try:
+                value=session.operation('lookup',**({'external_id':child['payload']['external_id']} if child['payload']['external_id'] else {}))
             except HubError as exc:
-                if exc.code in ('REPLAY_PART_NEAR_END_SEEK_UNKNOWN','REPLAY_PART_NEAR_END_PLAY_UNKNOWN'):
-                    # The platform may already have published the BV; a player
-                    # verification timeout must move the group to review, not
-                    # leave the parent in upload_pending.
-                    try:self.service.record_publication_candidate(child,exc.code)
-                    except HubError:pass
-                    ReplayPartGroupsV5(self.settings,self.store).mark_parent_review(binding['parent_job_id'],exc.code)
+                if exc.code in PLAYER_TIMEOUTS:
+                    player_timeout=exc.code
+                    value={'state':'unknown'}
+                    try:
+                        evidence=service.pending_evidence(context,round_,timeout=exc.code)
+                    except HubError as invalid:
+                        # A missing, stale or ambiguous directory cannot justify another poll.
+                        deferred_error=exc.code
+                        evidence={'evidence_code':invalid.code}
+                elif exc.code in ('REPLAY_PART_OWNER_VERIFIED_RECONCILE_REQUIRED','REPLAY_PART_OWNER_RECONCILE_REQUIRED'):
+                    # Owner inspection ended. It is never a second submit.
+                    value={'state':'unknown','owner_handoff_ended':True}
+                    evidence={'last_code':exc.code}
+                else:
                     raise
-                if exc.code not in ('REPLAY_PART_OWNER_VERIFIED_RECONCILE_REQUIRED','REPLAY_PART_OWNER_RECONCILE_REQUIRED'):raise
-                # The owner assistance/inspection ended, not the publication.
-                # Schedule another read-only lookup; never re-run a submit.
-                value={'state':'unknown','owner_handoff_ended':True}
             check()
-        observation=value.get('result_observation');result_ref=value.get('result_reference');outcome='unknown';unverified=None
+            observation=value.get('result_observation')
+            if isinstance(observation,dict) and observation.get('version')=='replay-part-native-pending-observation-v5':
+                try:
+                    evidence=service.pending_evidence(context,round_,pending=value)
+                except HubError as invalid:
+                    deferred_error=invalid.code
+                    evidence={'last_code':invalid.code}
+        result_ref=value.get('result_reference')
+        outcome='unknown';unverified=None
         draft=value.get('native_result_evidence',{})
-        if draft.get('state')=='draft_found':
+        if player_timeout:
+            outcome='public_verification_pending'
+            evidence['last_code']=player_timeout
+        elif draft.get('state')=='draft_found':
             service.record_draft_lookup(child,draft.get('draft_observation'),result_reference=draft.get('draft_reference'));outcome='draft_found'
         elif observation is not None:
             if not isinstance(observation,dict) or observation.get('state') not in ('awaiting_moderation','completed','failed'):fail('REPLAY_PART_LOOKUP_RESULT_REFERENCE_REQUIRED')
@@ -391,19 +456,38 @@ class LookupHandler:
             else:
                 # The publisher admits only full public owner/source/player
                 # evidence. A candidate BV or pending/rejection label alone is
-                # not that proof, nor permission to resend. Query again within
-                # the original finite deadline without changing the parent.
+                # not that proof, nor permission to resend.
                 unverified=observation['state'];outcome='pending_unverified'
+                evidence.setdefault('last_code','REPLAY_PART_UNVERIFIED_BROWSER_STATE')
+        else:
+            evidence.setdefault('last_code',_waiting_reason(draft))
         assert_child(self.store,child);now=time.time()
         with self.store.transaction() as db:
             schedule=db.execute('SELECT * FROM '+TABLE+' WHERE parent_job_id=?',(parent['job_id'],)).fetchone()
             if not schedule or schedule['active_child_id']!=child['job_id']:fail('REPLAY_PART_LOOKUP_SCHEDULE_CHANGED')
             if outcome!='completed':lookup_context(self.settings,self.store,service,child)
-            next_check=None if outcome in ('completed','failed','draft_found') else now+(cfg['fast_seconds'] if now-schedule['first_seen']<3600 else cfg['slow_seconds'])
-            db.execute('UPDATE '+TABLE+' SET active_child_id=NULL,status=?,next_check=?,record=? WHERE parent_job_id=?',
-                ('completed' if outcome=='completed' else 'draft_found' if outcome=='draft_found' else 'waiting',next_check,encode({'last_state':outcome,'unverified_browser_state':unverified,'last_child_id':child['job_id'],
-                 **({'draft_id':draft['draft_observation']['draft_id'],'draft_url':draft['draft_observation']['draft_url'],'draft_reference':draft['draft_reference']} if outcome=='draft_found' else {})}),parent['job_id']))
-            db.execute('UPDATE '+ATTEMPTS+" SET state='completed',code=? WHERE child_job_id=? AND lease_owner=?",(outcome,child['job_id'],child['lease_owner']))
+            interval=cfg['fast_seconds'] if now-schedule['first_seen']<3600 else cfg['slow_seconds']
+            next_check=None if outcome in ('completed','failed','draft_found') else now+interval
+            if player_timeout:
+                old=json.loads(schedule['record'])
+                count=old.get('near_end_timeouts',0)
+                if type(count) is not int or not 0<=count<PLAYER_TIMEOUT_LIMIT:fail('REPLAY_PART_LOOKUP_SCHEDULE_CHANGED')
+                evidence['near_end_timeouts']=count+1
+                if (count+1>=PLAYER_TIMEOUT_LIMIT or schedule['polls_total']>=cfg['total_polls']
+                        or next_check>=schedule['deadline']):
+                    deferred_error=player_timeout
+            details={'last_state':outcome,'unverified_browser_state':unverified,'last_child_id':child['job_id'],**evidence}
+            if outcome=='draft_found':
+                details.update(draft_id=draft['draft_observation']['draft_id'],draft_url=draft['draft_observation']['draft_url'],
+                               draft_reference=draft['draft_reference'])
+            status='blocked' if deferred_error else outcome if outcome in ('completed','draft_found') else 'waiting'
+            db.execute('UPDATE '+TABLE+' SET active_child_id=?,status=?,next_check=?,record=? WHERE parent_job_id=?',
+                (child['job_id'] if deferred_error else None,status,None if deferred_error else next_check,encode(details),parent['job_id']))
+            db.execute('UPDATE '+ATTEMPTS+" SET state='completed',code=? WHERE child_job_id=? AND lease_owner=?",
+                       (evidence.get('last_code',outcome),child['job_id'],child['lease_owner']))
+        if deferred_error:
+            ReplayPartGroupsV5(self.settings,self.store).mark_parent_review(binding['parent_job_id'],deferred_error)
+            fail(deferred_error)
         return {'version':VERSION,'parent_job_id':parent['job_id'],'observed_state':outcome,'lookup_only':True,'public_submits':0,'parent_attempts_changed':False}
 
 def build_lookup_worker(settings,store,*,service=None,browser=None,manifest_builder=None):

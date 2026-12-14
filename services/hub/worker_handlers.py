@@ -37,7 +37,7 @@ def _video(settings, store):
     from .youtube_download import YouTubeDownload
     video = VideoPipeline(settings, store, _http(settings, store))
     return {
-        'youtube_discovery': video.discovery, 'video_process': video.process,
+        'video_process': video.process,
         'youtube_download': YouTubeDownload(settings, store).process,
     }
 
@@ -53,6 +53,7 @@ def _system(settings, store):
     return {
         'maintenance': maintenance.monitor, 'backup': maintenance.backup_job,
         'cleanup': maintenance.cleanup, 'youtube_feed': monitor.feeds,
+        'youtube_discovery': monitor.discovery,
         'youtube_live_monitor': monitor.live,
         'bilibili_reconcile': BilibiliService(settings, store, http).reconcile,
         'bilibili_token_check': BilibiliTokens(settings, store, http).tick,

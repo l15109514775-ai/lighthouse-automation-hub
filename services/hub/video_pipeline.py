@@ -25,19 +25,7 @@ class VideoPipeline:
         self.processing = MediaProcessing(settings,store)
 
     def discovery(self, job):
-        count = 0
-        folder = self.settings.root / 'media' / job['job_id']
-        folder.mkdir(parents=True, exist_ok=True)
-        for source in self.settings.config['sources']:
-            result = self.youtube.replays(source['youtube_handle'], source['youtube_channel_id'], job['job_id'])
-            (folder / (source['x_handle'] + '-youtube.json')).write_text(encode(result), 'utf-8')
-            for video in result['replays']:
-                self.monitor.observe_video(video['raw'],source['youtube_channel_id'])
-                count += 1
-            if not result['catchup_complete']:
-                self.store.event('review.required', {'job_id':job['job_id'], 'code':'YOUTUBE_SCAN_BOUND_REACHED'},
-                                 dedup_key='youtube-bound:' + source['youtube_channel_id'])
-        return {'completed_replays_seen':count, 'max_recent_uploads_per_channel':250}
+        return self.monitor.discovery(job)
 
     def rights(self, video_id):
         file = self.settings.root / 'config/rights.toml'

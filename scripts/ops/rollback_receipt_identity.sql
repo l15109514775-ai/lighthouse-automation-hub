@@ -1,0 +1,12 @@
+BEGIN IMMEDIATE;
+DROP TRIGGER IF EXISTS receipt_v20_history_replace;
+DROP TRIGGER IF EXISTS receipt_v20_history_delete;
+DROP TRIGGER IF EXISTS receipt_v20_history_update;
+DROP TRIGGER IF EXISTS receipt_v20_update_collision;
+DROP TRIGGER IF EXISTS receipt_v20_insert_collision;
+DROP TRIGGER IF EXISTS receipt_v20_protect_delete;
+DROP TRIGGER IF EXISTS receipt_v20_protect_identity;
+DROP TRIGGER IF EXISTS receipt_v20_update_identity;
+DROP TRIGGER IF EXISTS receipt_v20_insert_identity;
+DELETE FROM schema_migrations WHERE version=20;
+COMMIT;

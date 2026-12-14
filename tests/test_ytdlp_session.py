@@ -5,6 +5,7 @@ temporary profile; the extractor is replaced before it can read that profile.
 The readonly-mount boundary alone is supplied by an explicit owned fixture.
 """
 from http.cookiejar import Cookie
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -22,6 +23,36 @@ LINUX_ONLY = pytest.mark.skipif(os.name != 'posix', reason='Real Linux UID and p
 WWW = 'https://www.youtube.com/youtubei/v1/player'
 CDN = 'https://rr1---owned.googlevideo.com/videoplayback?expire=1'
 SDK_AUTH = 'SAPISIDHASH 1_' + '0' * 40
+
+
+@pytest.mark.parametrize('scenario', ('dedicated', 'changed', 'multiple', 'foreign_cache', 'missing_pin', 'default'))
+def test_download_account_pin_stops_before_cookie_loading(tmp_path, monkeypatch, scenario):
+    monkeypatch.setenv('HUB_YOUTUBE_ACCOUNT_PIN_REQUIRED', '1')
+    new, previous = '1' * 21, '2' * 21
+    root = tmp_path.resolve()
+    p = root / 'data' / 'browser-profiles' / 'youtube'
+    slot = p / 'Profile 1'
+    slot.mkdir(parents=True)
+    (p / 'Default').mkdir()  # An intact main account is never a recovery option.
+    (root / 'config').mkdir()
+    def write(path, obj):
+        path.write_text(json.dumps(obj), encoding='utf-8')
+    account = previous if scenario == 'changed' else new
+    write(slot / 'Preferences', {'account_info': [{'gaia': account}] + (
+        [{'gaia': previous}] if scenario == 'multiple' else []),
+        'google': {'services': {'account_id': account}}})
+    write(p / 'Local State', {'profile': {'last_used': 'Default', 'info_cache': {
+        'Default': {'gaia_id': previous}, 'Profile 1': {'gaia_id': previous if scenario == 'foreign_cache' else account}}}})
+    if scenario != 'missing_pin':
+        write(root / 'config' / replay._IDENTITY_PIN, {'version': 1,
+              'slot': 'Default' if scenario == 'default' else 'Profile 1',
+              'account_sha256': hashlib.sha256(('lighthouse:youtube-download-account:v1:' + new).encode()).hexdigest()})
+    settings = SimpleNamespace(root=root)
+    if scenario == 'dedicated':
+        assert replay._pinned_browser_slot(settings, p) == slot
+    else:
+        with pytest.raises(HubError, match='YOUTUBE_SESSION_ACCOUNT_PIN_MISMATCH'):
+            replay._pinned_browser_slot(settings, p)
 
 
 def owned_cookie(name, *, domain='.youtube.com', value='owned-fixture-value', expired=False):

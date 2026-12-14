@@ -28,7 +28,7 @@ from services.hub.locks import resource_guard
 from services.hub.maintenance import Maintenance
 from services.hub.media_processing import atomic_json
 
-YTDLP_VERSION = '2026.10.26'
+YTDLP_VERSION = '2026.11.23'
 EJS_VERSION = '0.8.0'
 VERSION = 'youtube-replay-download-v1'
 PROVIDER = 'youtube_download_http'
@@ -66,6 +66,51 @@ def _session_profile_readonly(profile):
     except (OSError, IndexError): return False
 
 
+_IDENTITY_PIN = 'youtube-download-account-v1.json'
+
+
+def _private_json(path, limit):
+    if (path.resolve() != path or not path.is_file()
+            or not 0 < path.stat().st_size <= limit):
+        raise ValueError('invalid identity input')
+    return json.loads(path.read_bytes())
+
+
+def _pinned_browser_slot(settings, profile):
+    """An enrolled production account must never fall back to Chrome's Default."""
+    pin_path = settings.root / 'config' / _IDENTITY_PIN
+    required = os.environ.get('HUB_YOUTUBE_ACCOUNT_PIN_REQUIRED')
+    if required is None and not os.path.lexists(pin_path):
+        return profile / 'Default'  # Unenrolled legacy installations only.
+    try:
+        if required not in (None, '1'):
+            raise ValueError()
+        pin = _private_json(pin_path, 2048)
+        if (set(pin) != {'version', 'slot', 'account_sha256'} or pin['version'] != 1
+                or not re.fullmatch(r'Profile [1-9][0-9]{0,2}', pin['slot'])
+                or not re.fullmatch(r'[0-9a-f]{64}', pin['account_sha256'])):
+            raise ValueError()
+        slot = profile / pin['slot']
+        if slot.resolve() != slot or not slot.is_dir():
+            raise ValueError()
+        prefs = _private_json(slot / 'Preferences', 16_000_000)
+        state = _private_json(profile / 'Local State', 16_000_000)
+        accounts = prefs['account_info']
+        if not isinstance(accounts, list) or len(accounts) != 1:
+            raise ValueError()
+        account = accounts[0].get('gaia') or accounts[0].get('gaia_id')
+        if (not isinstance(account, str) or not re.fullmatch(r'[0-9]{10,30}', account)
+                or prefs['google']['services']['account_id'] != account
+                or state['profile']['info_cache'][pin['slot']]['gaia_id'] != account
+                or hashlib.sha256(('lighthouse:youtube-download-account:v1:' + account).encode('ascii')).hexdigest()
+                != pin['account_sha256']):
+            raise ValueError()
+        return slot
+    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+        # Neither the account identifier nor the profile contents may enter logs.
+        raise HubError('YOUTUBE_SESSION_ACCOUNT_PIN_MISMATCH', review=True) from None
+
+
 def load_youtube_session(settings, binding):
     if binding.get('authenticated_session') is not True:
         raise HubError('YOUTUBE_SESSION_NOT_AUTHORIZED')
@@ -81,7 +126,7 @@ def load_youtube_session(settings, binding):
         raise HubError('YOUTUBE_SESSION_BROWSER_STILL_OPEN')
     if not _session_profile_readonly(profile):
         raise HubError('YOUTUBE_SESSION_READONLY_MOUNT_REQUIRED')
-    default = profile / 'Default'
+    default = _pinned_browser_slot(settings, profile)
     if default.is_symlink() or not default.is_dir():
         raise HubError('YOUTUBE_SESSION_UNAVAILABLE')
     paths = [default/'Cookies', default/'Network/Cookies']

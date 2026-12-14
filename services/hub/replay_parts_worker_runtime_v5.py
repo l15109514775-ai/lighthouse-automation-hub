@@ -14,16 +14,23 @@ import sys
 import threading
 import time
 import uuid
+from types import SimpleNamespace
 
+from .db import encode
 from .errors import HubError
 from .job_scope import job_type_filter
+from .locks import require_queue_lock
 from .replay_fifo_v4 import PLAN_JOB,DOWNLOAD_JOB,REFRESH_JOB,VERSION as FIFO_POLICY
-from .replay_parts_v5 import ReplayPartVideoWeb,ReplayPartGroupsV5,PART_JOB_TYPES,POLICY
+from .replay_parts_v5 import ReplayPartVideoWeb,ReplayPartGroupsV5,PART_JOB_TYPES,POLICY,STATE
+from .replay_video_web import WORKER_PRINCIPAL
 from .replay_multipart_worker_runtime_v4 import Coordinator as AcquisitionCoordinator,QueueView as AcquisitionQueue,run_loop
 from .replay_part_publish_worker_v5 import PartReplayWorkerHandler
 from .worker import Worker
 
 VERSION='replay-parts-worker-runtime-v5'
+RESULT_STAGE='replay_part_later_public_result_recorded'
+RESULT_AUDIT='replay_part_later_public_result_v5'
+INVALID_RECEIPT='REPLAY_PART_RECOVERY_EVIDENCE_REQUIRED'
 
 
 def fatal_diagnostic(role,error):
@@ -43,13 +50,14 @@ def fatal_diagnostic(role,error):
 
 
 class QueueView(AcquisitionQueue):
-    def __init__(self,store,*,publish_enabled=False,acquisition_enabled=False,publication_only=False):
+    def __init__(self,store,*,publish_enabled=False,acquisition_enabled=False,publication_only=False,settings=None):
         super().__init__(store,acquisition_enabled=acquisition_enabled)
         if type(publish_enabled) is not bool:raise ValueError('REPLAY_PART_QUEUE_MODE_INVALID')
         self.publish_enabled=publish_enabled
         if type(publication_only) is not bool or publication_only and not publish_enabled:
             raise ValueError('REPLAY_PART_QUEUE_MODE_INVALID')
         self.publication_only=publication_only
+        self.settings=settings
 
     def _scope(self):
         original,args=super()._scope()
@@ -62,10 +70,14 @@ class QueueView(AcquisitionQueue):
     def claim(self,queue,lease_seconds,max_attempts,*,job_types=None):
         self._queue(queue)
         if not self.acquisition_enabled:return None
-        scope,args=self._scope();now=time.time();owner=str(uuid.uuid4())
+        scope,args=self._scope();owner=str(uuid.uuid4())
         types_sql,types=job_type_filter(job_types)
         scope,args=f'({scope}) AND {types_sql}',(*args,*types)
+        if not self.store.query("SELECT 1 FROM jobs WHERE queue='video' AND "+scope+
+                                " AND state IN ('pending','retry_scheduled') AND next_run<=? LIMIT 1",(*args,time.time())):
+            return None
         with self.store.transaction() as db:
+            now=time.time()
             if db.execute("SELECT paused FROM pipelines WHERE name='video'").fetchone()['paused']:return None
             marks=','.join('?' for _ in PART_JOB_TYPES)
             tables=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='replay_part_children_v5'").fetchone()
@@ -88,6 +100,122 @@ class QueueView(AcquisitionQueue):
     def beat(self,name):
         super().beat(name);self.store.beat('worker:video-main-v5')
 
+    def _accepted_result(self,row):
+        """Replay immutable browser evidence outside SQLite's write lock."""
+        from .replay_part_public_evidence_v5 import validate_result
+        if (row['stage']!=RESULT_STAGE or not row['external_publish_id'] or row['error_code'] is not None
+                or not row['lease_owner'] or row['attempts']<1):
+            return None
+        if len(self.store.query("""SELECT name FROM sqlite_master WHERE type='table'
+                AND name IN ('replay_part_children_v5','replay_part_groups_v5')"""))!=2:
+            return None
+        settings=self.settings
+        if settings is None:
+            # Direct callers use the same layout as Settings.db_path.
+            if self.store.path.parent.name!='data':return None
+            settings=SimpleNamespace(root=self.store.path.parent.parent,config={})
+        index=PART_JOB_TYPES.index(row['job_type'])
+        service=ReplayPartVideoWeb(settings,self.store,part_index=index)
+        try:
+            job,binding,state=service.snapshot(row['job_id'],write=False)
+            observed=state['result_observation']
+            if (job!={**row,'payload':json.loads(row['payload']),'result':json.loads(row['result'])} or
+                    state['state']!='completed' or job['result']['publish_performed'] is not True or
+                    observed['external_id']!=row['external_publish_id'] or
+                    (self.settings is not None and binding['site_uid']!=str(settings.config['target_bilibili_site_uid']))):
+                return None
+            audit=self.store.query("""SELECT seq,at,principal,outcome FROM audit
+                WHERE target=? AND action=? ORDER BY seq DESC LIMIT 1""",(row['job_id'],RESULT_AUDIT))[0]
+            expected={'external_id':observed['external_id'],'native_result_evidence':observed['native_result_evidence'],
+                      'same_submit_attempt_observed':False,'human_review':False}
+            if audit['principal']!=WORKER_PRINCIPAL or encode(json.loads(audit['outcome']))!=encode(expected):
+                return None
+            coverage=validate_result(service,job,binding,state,observed,validation_time=audit['at'])
+            if encode(coverage)!=encode(state['public_coverage']):return None
+            return service,job,audit
+        except (HubError,OSError,KeyError,TypeError,ValueError,AttributeError,IndexError,OverflowError,RecursionError):
+            return None
+
+    @staticmethod
+    def _receipt_matches(db,proof,pubs):
+        if not proof or len(pubs)!=1:return False
+        service,job,audit=proof
+        binding=job['payload'];bv=job['external_publish_id'];pub=pubs[0]
+        current=db.execute("""SELECT seq,at,principal,outcome FROM audit
+            WHERE target=? AND action=? ORDER BY seq DESC LIMIT 1""",(job['job_id'],RESULT_AUDIT)).fetchone()
+        if not current or dict(current)!=audit:return False
+        try:
+            source=service._source_publications(job,binding,db)
+        except (HubError,KeyError,TypeError,ValueError,AttributeError,IndexError):
+            return False
+        child=db.execute("SELECT state,external_id FROM replay_part_children_v5 WHERE child_job_id=?",
+                         (job['job_id'],)).fetchone()
+        return (child and child['state']=='completed' and child['external_id']==bv
+                and pub['state']=='completed' and pub['updated_at']==audit['at']
+                and pub['external_id']==bv and pub['external_url']=='https://www.bilibili.com/video/'+bv
+                and pub['idempotency_key']==binding['part_idempotency_key']
+                and any(p['job_id']==job['job_id'] for p in source)
+                and not db.execute("""SELECT 1 FROM publications WHERE platform='bilibili'
+                    AND external_id=? AND job_id<>? LIMIT 1""",(bv,job['job_id'])).fetchone())
+
+    def _recover_part(self,row,max_attempts):
+        proof=self._accepted_result(row)
+        ident=row['job_id']
+        with self.store.transaction() as db:
+            # A concurrent lease renewal, recovery or operator update wins.
+            current=db.execute('SELECT * FROM jobs WHERE job_id=?',(ident,)).fetchone()
+            if not current or dict(current)!=row:return 0
+            pubs=db.execute('SELECT * FROM publications WHERE job_id=?',(ident,)).fetchall()
+            now=time.time()
+            try:
+                result=json.loads(row['result'])
+                checkpoint=result.get(STATE,{}).get('state')
+                recorded=checkpoint=='completed' or (not pubs and (
+                    row['external_publish_id'] is not None or result.get('publish_performed') is True or
+                    checkpoint in ('submitting','submit_unknown','awaiting_moderation')))
+            except (ValueError,AttributeError,TypeError,RecursionError):
+                recorded=True  # damaged checkpoints never authorize another upload
+            if recorded or row['stage']==RESULT_STAGE or any(p['state']=='completed' for p in pubs):
+                if self._receipt_matches(db,proof,pubs):
+                    state,code='completed',None
+                else:
+                    state,code='awaiting_review',INVALID_RECEIPT
+                db.execute('INSERT INTO audit(at,principal,action,target,outcome) VALUES(?,?,?,?,?)',
+                    (now,WORKER_PRINCIPAL,'replay_part_checkpoint_recovered_v5',ident,
+                     encode({'state':state,'code':code,'external_requests':0})))
+            elif any(p['state']!='rejected' or p['external_id'] is not None for p in pubs):
+                state,code='publish_unknown','RECONCILE_BEFORE_RETRY'
+            elif row['attempts']>=max_attempts:
+                state,code='failed','RETRY_EXHAUSTED_AFTER_RESTART'
+            else:
+                state,code='retry_scheduled','PROCESS_INTERRUPTED'
+            db.execute("""UPDATE jobs SET state=?,error_code=?,stage=?,lease_owner=NULL,lease_until=NULL,
+                       next_run=?,updated_at=? WHERE job_id=?""",
+                       (state,code,'done' if state=='completed' else row['stage'],now,now,ident))
+            if state in ('failed','awaiting_review'):
+                self.store._event(db,'task.failed' if state=='failed' else 'review.required',
+                                  {'job_id':ident,'queue':'video','code':code})
+            return 1
+
+    def recover(self,queue,max_attempts,*,all_processing=False,job_types=None):
+        self._queue(queue)
+        if all_processing:require_queue_lock(self.store,queue)
+        if not self.acquisition_enabled:return 0
+        recovered=0
+        if not self.publication_only:
+            # Use the unextended V4 scope. Its generic publication fallback must
+            # never consume a V5 result before the evidence reader sees it.
+            recovered=AcquisitionQueue(self.store,acquisition_enabled=True).recover(
+                queue,max_attempts,all_processing=all_processing,job_types=job_types)
+        if not self.publish_enabled:return recovered
+        job_type_filter(job_types)
+        allowed=[t for t in PART_JOB_TYPES if job_types is None or t in job_types]
+        scope,args=job_type_filter(allowed)
+        rows=self.store.query(f"""SELECT * FROM jobs WHERE queue='video' AND source_platform='youtube'
+            AND policy_version=? AND {scope} AND state='processing' AND (? OR lease_until<?)""",
+            (POLICY,*args,all_processing,time.time()))
+        return recovered+sum(self._recover_part(row,max_attempts) for row in rows)
+
 
 class Coordinator:
     def __init__(self,settings,store,*,mode='register_only'):
@@ -100,7 +228,7 @@ class Coordinator:
         if mode in ('publish','publication_only'):
             self.groups.initialize();self.require_publish_policy()
             for index,name in enumerate(PART_JOB_TYPES):handlers[name]=PartReplayWorkerHandler(settings,store,part_index=index).process
-        self.worker=Worker(settings,QueueView(store,publish_enabled=mode in ('publish','publication_only'),acquisition_enabled=mode!='register_only',publication_only=mode=='publication_only'),handlers,
+        self.worker=Worker(settings,QueueView(store,publish_enabled=mode in ('publish','publication_only'),acquisition_enabled=mode!='register_only',publication_only=mode=='publication_only',settings=settings),handlers,
             resource_deferrals=self.base.worker.resource_deferrals,readiness_deferrals=self.base.worker.readiness_deferrals)
 
     def require_publish_policy(self):
@@ -147,8 +275,7 @@ class Coordinator:
                     steps['resources']=self.fifo.resource_tick(self.base.validators)
                     steps['plan']=self.fifo.enqueue_plan_tick(self.worker.handlers)
                     steps['download']=self.fifo.enqueue_download_tick(self.worker.handlers,planning)
-            self.store.beat('worker:video-producer-v4');self.store.beat('worker:video-producer-v5')
-            if self.producer_heartbeat:self.store.beat(self.producer_heartbeat)
+            self.store.beat_many('worker:video-producer-v4','worker:video-producer-v5',self.producer_heartbeat)
             if self.mode=='register_only':self.worker.store.beat('worker:video')
             return {'version':VERSION,'mode':self.mode,'publisher_registered':self.mode in ('publish','publication_only'),'steps':steps,'external_requests':0}
 

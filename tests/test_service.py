@@ -21,6 +21,27 @@ def test_scheduler_survives_new_instance_without_dot(runtime):
     assert store.query("SELECT COUNT(*) n FROM jobs WHERE job_type='youtube_discovery'")[0]['n'] == 1
 
 
+def test_youtube_monitor_waits_for_daily_permission_recovery(runtime, monkeypatch):
+    settings, store = runtime
+    settings.config.update(youtube_live_monitor_enabled=True, youtube_live_poll_minutes=5)
+    monkeypatch.setenv('YOUTUBE_API_KEY', 'fixture')
+    scheduler = DurableScheduler(settings, store)
+    now = datetime(2026, 12, 6, 8, 55, tzinfo=ZoneInfo('Asia/Shanghai')).timestamp()
+    for index in range(2):
+        ident = store.enqueue('scheduler', f'old-{index}', 'youtube_live_monitor', 'system', {}, 'fixture')
+        with store.transaction() as db:
+            db.execute("UPDATE jobs SET state='awaiting_review',error_code='PERMISSION_DENIED',updated_at=? WHERE job_id=?",
+                       (now - 2 + index, ident))
+    scheduler.tick(now)
+    scheduler.tick(now + 300)
+    assert store.query("SELECT count(*) AS n FROM jobs WHERE job_type='youtube_live_monitor'")[0]['n'] == 2
+    with store.transaction() as db:
+        assert db.execute("UPDATE jobs SET state='completed',stage='done',updated_at=? WHERE job_type='youtube_discovery'",
+                          (now + 302,)).rowcount == 1
+    scheduler.tick(now + 600)
+    assert store.query("SELECT count(*) AS n FROM jobs WHERE job_type='youtube_live_monitor' AND state='pending'")[0]['n'] == 1
+
+
 def test_online_backup_restore_with_wal(runtime, tmp_path):
     settings, store = runtime
     ident = enqueue(store)

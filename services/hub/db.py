@@ -3,9 +3,11 @@ from pathlib import Path
 import json
 import sqlite3
 import time
+from time import monotonic
 import uuid
 from .job_scope import job_type_filter
 from .errors import LeaseLost, stable_error_code
+from .sqlite_writes import begin_write
 
 
 def encode(value):
@@ -16,6 +18,7 @@ class Store:
     def __init__(self, path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._last_beat = {}
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=15, isolation_level=None)
@@ -26,10 +29,20 @@ class Store:
         return db
 
     @contextmanager
+    def read_transaction(self):
+        db = self.connect()
+        try:
+            db.execute('PRAGMA query_only=ON')
+            db.execute('BEGIN')
+            yield db
+        finally:
+            db.close()
+
+    @contextmanager
     def transaction(self):
         db = self.connect()
         try:
-            db.execute('BEGIN IMMEDIATE')
+            begin_write(db)
             yield db
             db.commit()
         except BaseException:
@@ -75,11 +88,17 @@ class Store:
             row[field] = json.loads(row[field])
         return row
 
+    def any_processing(self, queue):
+        return bool(self.query("SELECT 1 FROM jobs WHERE queue=? AND state='processing' LIMIT 1", (queue,)))
+
     def claim(self, queue, lease_seconds, max_attempts, *, job_types=None):
         scope, types = job_type_filter(job_types)
-        now = time.time()
+        if not self.query(f"SELECT 1 FROM jobs WHERE queue=? AND {scope} AND state IN ('pending','retry_scheduled') AND next_run<=? LIMIT 1",
+                          (queue,*types,time.time())):
+            return None
         owner = str(uuid.uuid4())
         with self.transaction() as db:
+            now = time.time()
             if db.execute('SELECT paused FROM pipelines WHERE name=?', (queue,)).fetchone()['paused']:
                 return None
             row = db.execute(f'''SELECT job_id FROM jobs WHERE queue=? AND {scope} AND state IN ('pending','retry_scheduled')
@@ -91,8 +110,8 @@ class Store:
         return self.get(row['job_id'])
 
     def heartbeat(self, job, lease_seconds):
-        now = time.time()
         with self.transaction() as db:
+            now = time.time()
             return db.execute('''UPDATE jobs SET lease_until=?,updated_at=? WHERE job_id=?
                  AND state='processing' AND lease_owner=? AND lease_until>? AND attempts=?''',
                 (now + lease_seconds, now, job['job_id'], job['lease_owner'], now, job['attempts'])).rowcount == 1
@@ -124,11 +143,25 @@ class Store:
         if all_processing:
             from .locks import require_queue_lock
             require_queue_lock(self, queue)
+        if not self.any_processing(queue):
+            return 0
         now = time.time()
         with self.transaction() as db:
             rows = db.execute(f'SELECT * FROM jobs WHERE queue=? AND {scope} AND state=? AND (? OR lease_until<?)',
                               (queue, *types, 'processing', all_processing, now)).fetchall()
             for row in rows:
+                if queue=='tweet' and row['job_type']=='tweet_machine_publish':
+                    from .machine_receipt import reconcile_child
+                    outcome=reconcile_child(db,row,recovery=True)
+                    if outcome=='completed':
+                        continue
+                    if outcome in ('publish_unknown','conflict'):
+                        state,code=(('publish_unknown','RECONCILE_BEFORE_RETRY') if outcome=='publish_unknown'
+                                    else ('awaiting_review','MACHINE_RECEIPT_CONFLICT'))
+                        db.execute("""UPDATE jobs SET state=?,error_code=?,lease_owner=NULL,lease_until=NULL,
+                                   next_run=?,updated_at=? WHERE job_id=?""",(state,code,now,now,row['job_id']))
+                        self._event(db,'review.required',{'job_id':row['job_id'],'code':code,'queue':queue})
+                        continue
                 publication = db.execute('SELECT * FROM publications WHERE job_id=?', (row['job_id'],)).fetchone()
                 if publication and publication['state']!='rejected':
                     state, code = 'publish_unknown', 'RECONCILE_BEFORE_RETRY'
@@ -157,8 +190,20 @@ class Store:
         return True
 
     def beat(self, name):
+        self.beat_many(name)
+
+    def beat_many(self, *names):
+        # An instance publishes only names actually requested by its live threads.
+        # Cache only committed beats. Lease renewal is always written separately.
+        now = monotonic()
+        due = tuple(dict.fromkeys(n for n in names if n and
+                    (n not in self._last_beat or now - self._last_beat[n] >= 10)))
+        if not due:
+            return
         with self.transaction() as db:
-            db.execute('INSERT OR REPLACE INTO heartbeats VALUES(?,?)', (name, time.time()))
+            at = time.time()
+            db.executemany('INSERT OR REPLACE INTO heartbeats VALUES(?,?)', ((name, at) for name in due))
+        self._last_beat.update(dict.fromkeys(due, now))
 
     def audit(self, principal, action, target, outcome):
         with self.transaction() as db:

@@ -17,6 +17,7 @@ import time
 import uuid
 from zoneinfo import ZoneInfo
 
+from adapters import youtube_rss_replay as rss
 from .db import encode
 from .errors import HubError
 from .locks import resource_guard
@@ -29,6 +30,20 @@ PLAN_JOB='youtube_replay_plan_v4'
 DOWNLOAD_JOB='youtube_replay_download_v4'
 PUBLISH_JOB='replay_multipart_publish_v4'
 REFRESH_JOB='youtube_replay_refresh_v4'
+MAX_DISPATCH_SCANS=32
+# The source observation may have been saved but the worker may not yet
+# have committed its lease outcome. Check again in the dispatch transaction.
+REFRESH_READY_SQL=f"""(f.refresh_job_id IS NULL OR EXISTS(
+    SELECT 1 FROM jobs fresh WHERE fresh.job_id=f.refresh_job_id AND fresh.state='completed'
+    AND fresh.source_platform='maintenance' AND fresh.queue='video'
+    AND fresh.job_type='{REFRESH_JOB}' AND fresh.policy_version='{VERSION}'
+    AND CASE WHEN json_valid(fresh.payload) THEN
+        json_extract(fresh.payload,'$.candidate_id')=f.candidate_id
+        AND json_extract(fresh.payload,'$.video_id')=f.source_id
+        AND json_extract(fresh.payload,'$.policy_sha256')=f.policy_sha256
+        AND fresh.source_id='youtube-refresh:'||f.source_id||':'||json_extract(fresh.payload,'$.generation')
+        ELSE 0 END
+))"""
 PLANNING_SOURCE='replay_fifo_planning_source_v1'
 MAX_DURATION_REVISION_SECONDS=5
 CUTOFF='2026-10-31T16:00:00Z'
@@ -128,7 +143,7 @@ class ReplayFIFOV4:
             raw=json.loads(row['metadata']);live=raw['liveStreamingDetails'];snippet=raw['snippet']
             start,end=stamp(live['actualStartTime']),stamp(live['actualEndTime'])
             duration=observed_duration(raw['contentDetails']['duration'])
-            if (row['source_api']!='youtube-data-v3-official' or row['state']!='ended' or
+            if (not rss.trusted(row['source_api'],raw) or row['state']!='ended' or
                     not re.fullmatch('[A-Za-z0-9_-]{11}',row['video_id']) or raw['id']!=row['video_id'] or
                     snippet['channelId']!=row['channel_id'] or row['channel_id'] not in p['allowed_channel_ids'] or
                     raw['status']['privacyStatus']!='public' or start>end or end>self.clock()+30 or
@@ -136,14 +151,14 @@ class ReplayFIFOV4:
                     row['duration']!=raw['contentDetails']['duration'] or row['title']!=snippet['title'] or
                     row['published_at']!=snippet['publishedAt'] or
                     row['url']!='https://www.youtube.com/watch?v='+row['video_id'] or
-                    type(row['last_api_check']) not in (int,float) or not math.isfinite(row['last_api_check']) or
-                    not 0<row['last_api_check']<=self.clock()+30 or len(encode(raw).encode())>1_000_000):raise ValueError()
+                    type(rss.checked_at(row)) not in (int,float) or not math.isfinite(rss.checked_at(row)) or
+                    not 0<rss.checked_at(row)<=self.clock()+30 or len(encode(raw).encode())>1_000_000):raise ValueError()
             if start<stamp(p['source_not_before']):fail('REPLAY_FIFO_BEFORE_OPERATING_CUTOFF')
             identity={'source_id':row['video_id'],'channel_id':row['channel_id'],'actual_start':start,
                 'actual_end':end,'duration':duration,'privacy_status':'public'}
             payload={'video_id':row['video_id'],'channel_id':row['channel_id'],'title':snippet['title'],
                 'published_at':snippet['publishedAt'],'duration':raw['contentDetails']['duration'],
-                'url':row['url'],'source_api':'youtube-data-v3-official','raw':raw}
+                'url':row['url'],'source_api':row['source_api'],'raw':raw}
             return identity,payload
         except HubError:raise
         except (ValueError,KeyError,TypeError,AttributeError,OverflowError):fail('REPLAY_FIFO_OFFICIAL_OBSERVATION_INVALID')
@@ -186,7 +201,7 @@ class ReplayFIFOV4:
         p=self.policy();self.initialize();created=[];held=[];excluded=[]
         with resource_guard(self.settings.root/'data/locks/replay-fifo-register-v4'):
             while True:
-                rows=self.store.query("""SELECT y.* FROM youtube_videos y WHERE y.source_api='youtube-data-v3-official'
+                rows=self.store.query("""SELECT y.* FROM youtube_videos y WHERE y.source_api IN ('youtube-data-v3-official','youtube-atom-watch-v1')
                     AND y.state='ended' AND y.channel_id IN (?,?) AND NOT EXISTS(
                     SELECT 1 FROM replay_fifo_v4 f WHERE f.source_id=y.video_id AND f.target_uid=?)
                     ORDER BY y.video_id LIMIT ?""",(*sorted(CHANNELS),p['target_site_uid'],page_size))
@@ -228,8 +243,8 @@ class ReplayFIFOV4:
                 'duration':observed_duration(raw['contentDetails']['duration']),'privacy_status':raw['status']['privacyStatus']}
             expected={'video_id':raw['id'],'channel_id':snippet['channelId'],'title':snippet['title'],
                 'published_at':snippet['publishedAt'],'duration':raw['contentDetails']['duration'],
-                'url':'https://www.youtube.com/watch?v='+raw['id'],'source_api':'youtube-data-v3-official','raw':raw}
-            if (old!=expected or sha(raw)!=c['source_metadata_sha256'] or sha(registered)!=c['identity_sha256'] or
+                'url':'https://www.youtube.com/watch?v='+raw['id'],'source_api':old['source_api'],'raw':raw}
+            if (not rss.trusted(old['source_api'],raw) or old!=expected or sha(raw)!=c['source_metadata_sha256'] or sha(registered)!=c['identity_sha256'] or
                     c['source_id']!=registered['source_id'] or c['channel_id']!=registered['channel_id'] or
                     c['target_uid']!=p['target_site_uid'] or c['actual_start']!=registered['actual_start'] or
                     c['actual_end']!=registered['actual_end'] or registered['privacy_status']!='public' or
@@ -238,7 +253,7 @@ class ReplayFIFOV4:
             proof={'version':'replay-fifo-official-duration-observation-v1','candidate_id':c['candidate_id'],
                 'registered_identity_sha256':c['identity_sha256'],'registered_metadata_sha256':c['source_metadata_sha256'],
                 'registered_source_payload_sha256':sha(old),'official_raw':deepcopy(payload['raw']),
-                'official_metadata_sha256':sha(payload['raw']),'observed_at':row['last_api_check'],
+                'official_metadata_sha256':sha(payload['raw']),'observed_at':rss.checked_at(row),
                 'observed_identity_sha256':sha(identity),'registered_duration_seconds':registered['duration'],
                 'observed_duration_seconds':identity['duration'],'duration_delta_seconds':identity['duration']-registered['duration'],
                 'maximum_revision_seconds':MAX_DURATION_REVISION_SECONDS,'human_review':False,'publication_authorized':False}
@@ -254,7 +269,7 @@ class ReplayFIFOV4:
             row={'metadata':encode(raw),'video_id':raw['id'],'channel_id':snippet['channelId'],'title':snippet['title'],
                 'published_at':snippet['publishedAt'],'duration':raw['contentDetails']['duration'],
                 'actual_start':live['actualStartTime'],'actual_end':live['actualEndTime'],'state':'ended',
-                'source_api':'youtube-data-v3-official','url':'https://www.youtube.com/watch?v='+raw['id'],
+                'source_api':rss.SOURCE if 'source_evidence' in raw else rss.API,'url':'https://www.youtube.com/watch?v='+raw['id'],
                 'last_api_check':proof['observed_at']}
             _,payload,actual=self.observed_identity(c,row,self.policy())
             if proof!=actual:raise ValueError()
@@ -321,18 +336,19 @@ class ReplayFIFOV4:
         rows=self.store.query('SELECT * FROM youtube_videos WHERE video_id=?',(candidate['source_id'],))
         if len(rows)!=1:fail('REPLAY_FIFO_FRESH_SOURCE_REQUIRED')
         self.observed_identity(candidate,rows[0],p)
-        if require_fresh and not 0<=self.clock()-rows[0]['last_api_check']<=p['source_max_age_seconds']:fail('REPLAY_FIFO_FRESH_SOURCE_REQUIRED')
+        if require_fresh and not 0<=self.clock()-rss.checked_at(rows[0])<=p['source_max_age_seconds']:fail('REPLAY_FIFO_FRESH_SOURCE_REQUIRED')
         return rows[0]
 
     def assert_job_binding(self,job,*,require_fresh=True):
         """Lease/source fence for the real V4 acquisition/processing adapter."""
+        from .verified_replay_resume import attempt_allowed
         p=self.policy();frame=job.get('payload',{}).get('fifo_v4',{});c=self.candidate(frame.get('candidate_id'))
         current=self.store.get(job['job_id'])
         if (not current or current['source_platform']!='youtube' or current['queue']!='video' or
                 current['job_type'] not in (PLAN_JOB,DOWNLOAD_JOB) or current['policy_version']!=VERSION or
                 current['state']!='processing' or not job.get('lease_owner') or current['lease_owner']!=job['lease_owner'] or
                 (current['lease_until'] or 0)<=self.clock() or current['attempts']!=job['attempts'] or
-                not 1<=current['attempts']<=self.settings.config['max_attempts'] or current['payload']!=job['payload'] or
+                not attempt_allowed(self.store,current,self.settings.config['max_attempts']) or current['payload']!=job['payload'] or
                 current['source_id']!=c['source_id'] or frame.get('version')!=VERSION or
                 frame.get('policy_sha256')!=p['_sha256'] or c['policy_sha256']!=p['_sha256'] or
                 frame.get('identity_sha256')!=c['identity_sha256'] or
@@ -342,7 +358,7 @@ class ReplayFIFOV4:
             fail('REPLAY_FIFO_JOB_BINDING_CHANGED')
         if type(require_fresh) is not bool:fail('REPLAY_FIFO_FRESHNESS_MODE_INVALID')
         self._fresh(c,p,require_fresh=require_fresh)
-        with self.store.transaction() as db:
+        with self.store.read_transaction() as db:
             if self._existing(db,c['source_id'],except_jobs=tuple(x for x in (c['plan_job_id'],c['download_job_id']) if x)):
                 fail('REPLAY_FIFO_SOURCE_RECONCILIATION_REQUIRED')
         return {'candidate_id':c['candidate_id'],'payload_sha256':sha(current['payload']),
@@ -354,6 +370,32 @@ class ReplayFIFOV4:
             VALUES(?,'youtube',?,?,'video','pending',?,?,?,?)""",(ident,candidate['source_id'],kind,now,now,VERSION,encode(payload)))
         return ident
 
+    @staticmethod
+    def _refresh_barrier(db,row):
+        """Return the waiting/blocked projection, never a new refresh or lease."""
+        if not row['refresh_job_id'] or row['download_job_id'] or row['publication_job_id']:
+            return None
+        job=db.execute('SELECT * FROM jobs WHERE job_id=?',(row['refresh_job_id'],)).fetchone()
+        if not job:
+            return 'hold','REPLAY_FIFO_LINKED_JOB_MISSING'
+        try:
+            payload=json.loads(job['payload'])
+            valid=(job['job_type']==REFRESH_JOB and job['source_platform']=='maintenance'
+                   and job['policy_version']==VERSION and job['queue']=='video'
+                   and payload['candidate_id']==row['candidate_id'] and payload['video_id']==row['source_id']
+                   and payload['policy_sha256']==row['policy_sha256']
+                   and re.fullmatch('[a-f0-9]{64}',payload['generation'])
+                   and job['source_id']=='youtube-refresh:'+row['source_id']+':'+payload['generation'])
+        except (ValueError,TypeError,KeyError,RecursionError):
+            valid=False
+        if not valid:
+            return 'hold','REPLAY_FIFO_REFRESH_BINDING_CHANGED'
+        if job['state']=='completed':
+            return None
+        if job['state'] in ('pending','processing','retry_scheduled'):
+            return 'waiting_source','REPLAY_FIFO_FRESH_SOURCE_REQUIRED'
+        return 'hold',job['error_code'] or 'REPLAY_FIFO_LINKED_JOB_STOPPED'
+
     def enqueue_plan_tick(self,registered_handlers):
         p=self.policy();self.initialize()
         for kind in (PLAN_JOB,REFRESH_JOB):
@@ -363,6 +405,7 @@ class ReplayFIFOV4:
             # can never occupy the first20 slots and starve a new replay.
             marks=','.join('?' for _ in ASSET_JOBS)
             rows=self.store.query(f"""SELECT f.* FROM replay_fifo_v4 f WHERE f.state='registered'
+                AND {REFRESH_READY_SQL}
                 AND f.plan_job_id IS NULL AND f.policy_sha256=? AND NOT EXISTS(
                 SELECT 1 FROM jobs j WHERE j.source_platform='youtube' AND j.source_id=f.source_id AND j.job_type IN ({marks})
                 AND j.job_id NOT IN (SELECT job_id FROM replay_fifo_retired_jobs_v4))
@@ -381,7 +424,9 @@ class ReplayFIFOV4:
                 return {'state':'hold','candidate_id':c['candidate_id'],'reason':exc.code,'created':[]}
             with self.store.transaction() as db:
                 actual=db.execute('SELECT * FROM replay_fifo_v4 WHERE candidate_id=?',(c['candidate_id'],)).fetchone()
-                if not actual or actual['plan_job_id'] or self._existing(db,c['source_id']):return {'state':'changed','created':[]}
+                if (not actual or actual['state']!='registered' or actual['plan_job_id']
+                        or actual['refresh_job_id']!=c['refresh_job_id'] or self._refresh_barrier(db,actual)
+                        or self._existing(db,c['source_id'])):return {'state':'changed','created':[]}
                 payload={**deepcopy(c['source_payload']),'fifo_v4':{'version':VERSION,'candidate_id':c['candidate_id'],
                     'policy_sha256':p['_sha256'],'identity_sha256':c['identity_sha256'],'source_metadata_sha256':c['source_metadata_sha256']}}
                 ident=self._insert_job(db,c,PLAN_JOB,p,payload)
@@ -394,65 +439,85 @@ class ReplayFIFOV4:
         with self.store.transaction() as db:
             row=db.execute('SELECT * FROM replay_fifo_v4 WHERE candidate_id=?',(candidate_id,)).fetchone()
             if not row or row['policy_sha256']!=p['_sha256']:fail('REPLAY_FIFO_POLICY_CHANGED')
-            if row['refresh_job_id']:
-                previous=db.execute('SELECT state FROM jobs WHERE job_id=?',(row['refresh_job_id'],)).fetchone()
-                if not previous or previous['state']!='completed':return row['refresh_job_id']
-            latest=db.execute('SELECT last_api_check FROM youtube_videos WHERE video_id=?',(c['source_id'],)).fetchone()
+            if row['state'] not in ('registered','plan_queued','waiting_source') or row['download_job_id'] or row['publication_job_id']:
+                fail('REPLAY_FIFO_REFRESH_NOT_ELIGIBLE')
+            barrier=self._refresh_barrier(db,row)
+            if barrier:
+                if (row['state'],row['reason'])!=barrier:
+                    db.execute('UPDATE replay_fifo_v4 SET state=?,reason=?,updated_at=? WHERE candidate_id=?',
+                               (*barrier,self.clock(),candidate_id))
+                return row['refresh_job_id']
+            latest=db.execute('SELECT last_api_check,source_api,metadata FROM youtube_videos WHERE video_id=?',(c['source_id'],)).fetchone()
             if not latest:fail('REPLAY_FIFO_FRESH_SOURCE_REQUIRED')
-            generation=sha({'candidate_id':candidate_id,'previous_official_observed_at':latest['last_api_check']})
+            generation=sha({'candidate_id':candidate_id,'previous_official_observed_at':rss.checked_at(latest)})
             source='youtube-refresh:'+c['source_id']+':'+generation
-            old=db.execute('SELECT job_id FROM jobs WHERE source_platform=? AND source_id=? AND job_type=? AND policy_version=?',
+            old=db.execute('SELECT job_id,state FROM jobs WHERE source_platform=? AND source_id=? AND job_type=? AND policy_version=?',
                 ('maintenance',source,REFRESH_JOB,VERSION)).fetchone()
             ident=old['job_id'] if old else str(uuid.uuid4());now=self.clock()
             if not old:
                 db.execute("""INSERT INTO jobs(job_id,source_platform,source_id,job_type,queue,state,created_at,updated_at,policy_version,payload)
                     VALUES(?,'maintenance',?,?,'video','pending',?,?,?,?)""",(ident,source,REFRESH_JOB,now,now,VERSION,
                     encode({'candidate_id':candidate_id,'video_id':c['source_id'],'policy_sha256':p['_sha256'],'generation':generation})))
-            db.execute("UPDATE replay_fifo_v4 SET refresh_job_id=?,state='waiting_source',reason='REPLAY_FIFO_FRESH_SOURCE_REQUIRED',updated_at=? WHERE candidate_id=?",(ident,now,candidate_id))
+            if old and old['state']=='completed':
+                # Completed work for an unchanged observation cannot make the
+                # source fresher. Preserve it for reconciliation instead.
+                db.execute("UPDATE replay_fifo_v4 SET refresh_job_id=?,state='hold',reason='REPLAY_FIFO_REFRESH_NOT_ADVANCED',updated_at=? WHERE candidate_id=?",(ident,now,candidate_id))
+            else:
+                db.execute("UPDATE replay_fifo_v4 SET refresh_job_id=?,state='waiting_source',reason='REPLAY_FIFO_FRESH_SOURCE_REQUIRED',updated_at=? WHERE candidate_id=?",(ident,now,candidate_id))
             return ident
 
     def process_refresh(self,job,http=None):
         """One official videos.list through the existing budgeted transport."""
         p=self.policy();c=self.candidate(job.get('payload',{}).get('candidate_id'))
-        def check():
-            current=self.store.get(job['job_id'])
-            if (not current or current['job_type']!=REFRESH_JOB or current['source_platform']!='maintenance' or
-                    current['policy_version']!=VERSION or current['state']!='processing' or not job.get('lease_owner') or
+        def check(db):
+            # Check the durable link before going outside and in BOTH commit
+            # paths. A hold applied during the request must not be undone.
+            linked=db.execute('SELECT * FROM replay_fifo_v4 WHERE candidate_id=?',(c['candidate_id'],)).fetchone()
+            if (not linked or linked['refresh_job_id']!=job['job_id'] or
+                    linked['state'] not in ('waiting_source','registered','plan_queued') or
+                    linked['plan_job_id']!=c['plan_job_id'] or linked['identity_sha256']!=c['identity_sha256'] or
+                    linked['policy_sha256']!=p['_sha256'] or self.policy()['_sha256']!=p['_sha256']):
+                fail('REPLAY_FIFO_REFRESH_LEASE_CHANGED')
+            barrier=self._refresh_barrier(db,linked)
+            if not barrier or barrier[0]!='waiting_source':fail('REPLAY_FIFO_REFRESH_BINDING_CHANGED')
+            current=db.execute('SELECT * FROM jobs WHERE job_id=?',(job['job_id'],)).fetchone()
+            if (current['state']!='processing' or not job.get('lease_owner') or
                     current['lease_owner']!=job['lease_owner'] or (current['lease_until'] or 0)<=self.clock() or
-                    current['payload']!=job['payload'] or c['refresh_job_id']!=job['job_id'] or
-                    job['payload']['video_id']!=c['source_id'] or job['payload']['policy_sha256']!=p['_sha256'] or
-                    self.policy()['_sha256']!=p['_sha256']):fail('REPLAY_FIFO_REFRESH_LEASE_CHANGED')
-            return current
-        check();key=os.environ.get('YOUTUBE_API_KEY')
-        if not key:fail('YOUTUBE_CREDENTIAL_REQUIRED')
-        if http is None:
-            from adapters.http import ProviderHTTP
-            from .budget import Budget
-            http=ProviderHTTP(Budget(self.store,self.settings.config['budgets']))
-        value=http.request('youtube','GET','https://www.googleapis.com/youtube/v3/videos',
-            params={'key':key,'part':'snippet,contentDetails,liveStreamingDetails,status','id':c['source_id']},job_id=job['job_id'])
-        check();items=value.get('items') if isinstance(value,dict) else None
+                    json.loads(current['payload'])!=job['payload']):fail('REPLAY_FIFO_REFRESH_LEASE_CHANGED')
+        with self.store.transaction() as db:check(db)
+        if c['source_payload']['source_api']==rss.SOURCE:
+            value={'items':[rss.refresh(c['source_payload']['raw'])]}
+        else:
+            key=os.environ.get('YOUTUBE_API_KEY')
+            if not key:fail('YOUTUBE_CREDENTIAL_REQUIRED')
+            if http is None:
+                from adapters.http import ProviderHTTP
+                from .budget import Budget
+                http=ProviderHTTP(Budget(self.store,self.settings.config['budgets']))
+            value=http.request('youtube','GET','https://www.googleapis.com/youtube/v3/videos',
+                params={'key':key,'part':'snippet,contentDetails,liveStreamingDetails,status','id':c['source_id']},job_id=job['job_id'])
+        items=value.get('items') if isinstance(value,dict) else None
         if not isinstance(items,list) or len(items)>1:fail('REPLAY_FIFO_OFFICIAL_REFRESH_INVALID')
         if not items:
             with self.store.transaction() as db:
+                check(db)
                 db.execute("UPDATE youtube_videos SET state='unavailable',last_api_check=? WHERE video_id=?",(self.clock(),c['source_id']))
                 db.execute("UPDATE replay_fifo_v4 SET state='hold',reason='YOUTUBE_SOURCE_UNAVAILABLE',updated_at=? WHERE candidate_id=?",(self.clock(),c['candidate_id']))
             return {'version':VERSION,'candidate_id':c['candidate_id'],'state':'hold','external_requests':1,'downloads':0}
         raw=items[0];rows=self.store.query('SELECT * FROM youtube_videos WHERE video_id=?',(c['source_id'],))
         if len(rows)!=1:fail('REPLAY_FIFO_FRESH_SOURCE_REQUIRED')
-        row={**rows[0],'metadata':encode(raw),'state':'ended','source_api':'youtube-data-v3-official','last_api_check':self.clock()}
+        row={**rows[0],'metadata':encode(raw),'state':'ended','source_api':c['source_payload']['source_api'],'last_api_check':None if 'source_evidence' in raw else self.clock()}
         try:
             row.update(title=raw['snippet']['title'],published_at=raw['snippet']['publishedAt'],
                 actual_start=raw['liveStreamingDetails']['actualStartTime'],actual_end=raw['liveStreamingDetails']['actualEndTime'],duration=raw['contentDetails']['duration'])
         except (KeyError,TypeError):fail('REPLAY_FIFO_OFFICIAL_REFRESH_INVALID')
         self.observed_identity(c,row,p)
-        check()
         with self.store.transaction() as db:
-            current=db.execute('SELECT * FROM jobs WHERE job_id=?',(job['job_id'],)).fetchone()
-            if not current or current['state']!='processing' or current['lease_owner']!=job['lease_owner'] or (current['lease_until'] or 0)<=self.clock():fail('REPLAY_FIFO_REFRESH_LEASE_CHANGED')
-            db.execute("""UPDATE youtube_videos SET title=?,published_at=?,actual_start=?,actual_end=?,duration=?,metadata=?,
-                last_api_check=?,last_seen_at=?,state='ended',source_api='youtube-data-v3-official' WHERE video_id=? AND channel_id=?""",
-                (row['title'],row['published_at'],row['actual_start'],row['actual_end'],row['duration'],row['metadata'],self.clock(),self.clock(),c['source_id'],c['channel_id']))
+            check(db)
+            updated=db.execute("""UPDATE youtube_videos SET title=?,published_at=?,actual_start=?,actual_end=?,duration=?,metadata=?,
+                last_api_check=?,last_seen_at=?,state='ended',source_api=? WHERE video_id=? AND channel_id=?""",
+                (row['title'],row['published_at'],row['actual_start'],row['actual_end'],row['duration'],row['metadata'],row['last_api_check'],self.clock(),row['source_api'],c['source_id'],c['channel_id']))
+            if updated.rowcount!=1:fail('REPLAY_FIFO_SOURCE_IDENTITY_CHANGED')
             # Retain the original registration payload/title/rawSHA. This is a
             # new observation of the same stable identity, never new source time.
             target='plan_queued' if c['plan_job_id'] else 'registered'
@@ -484,6 +549,17 @@ class ReplayFIFOV4:
                 (encode(result),'replay_fifo_planned_v4',self.clock(),job['job_id']))
         job['result']=result;return result
 
+    def _download_gate(self,db,policy):
+        """Shared preflight and commit check. Only a download consumes a slot."""
+        day=datetime.fromtimestamp(self.clock(),ZoneInfo(policy['dispatch_timezone'])).date().isoformat()
+        if db.execute("SELECT 1 FROM jobs WHERE queue='video' AND state='processing' AND job_type IN (?,?) LIMIT 1",
+                      (DOWNLOAD_JOB,PUBLISH_JOB)).fetchone():
+            return day,{'state':'heavy_worker_busy','created':[]}
+        used=db.execute('SELECT COUNT(*) FROM replay_fifo_dispatches_v4 WHERE local_day=?',(day,)).fetchone()[0]
+        if used>=policy['max_download_dispatches_per_day']:
+            return day,{'state':'daily_dispatch_limit','created':[],'registered_backlog_preserved':True}
+        return day,None
+
     def enqueue_download_tick(self,registered_handlers,planning_policy,*,free_bytes=None):
         from .replay_multipart_v4 import validate_whole_replay_plan,evaluate_whole_resources
         p=self.policy();self.initialize()
@@ -493,17 +569,22 @@ class ReplayFIFOV4:
         if type(free) is not int or free<0:fail('REPLAY_FIFO_DISK_OBSERVATION_INVALID')
         self.capacity_tick(planning_policy,free_bytes=free)
         with resource_guard(self.settings.root/'data/locks/replay-fifo-dispatch-v4'):
-            deferred=[]
-            while True:
+            deferred=[];visited=set()
+            for _ in range(MAX_DISPATCH_SCANS):
                 marks=','.join('?' for _ in ASSET_JOBS)
                 ready=self.store.query(f"""SELECT f.candidate_id,j.result AS plan_result FROM replay_fifo_v4 f JOIN jobs j ON j.job_id=f.plan_job_id
                     WHERE f.state='plan_queued' AND f.download_job_id IS NULL AND f.policy_sha256=? AND j.state='completed'
+                    AND {REFRESH_READY_SQL}
                     AND j.job_type=? AND j.policy_version=? AND NOT EXISTS(SELECT 1 FROM publications p
                     WHERE p.source_platform='youtube' AND p.source_id=f.source_id) AND NOT EXISTS(SELECT 1 FROM jobs x
                     WHERE x.source_platform='youtube' AND x.source_id=f.source_id AND x.job_type IN ({marks}) AND x.job_id<>f.plan_job_id
                     AND x.job_id NOT IN (SELECT job_id FROM replay_fifo_retired_jobs_v4))
                     ORDER BY f.actual_end,f.source_id LIMIT 1""",(p['_sha256'],PLAN_JOB,VERSION,*ASSET_JOBS))
                 if not ready:return {'state':'waiting_backlog' if deferred else 'idle','created':[],'deferred':deferred}
+                cid=ready[0]['candidate_id']
+                if cid in visited:
+                    return {'state':'waiting_backlog','reason':'REPLAY_FIFO_NO_PROGRESS','created':[],'deferred':deferred}
+                visited.add(cid)
                 c=self.candidate(ready[0]['candidate_id']);data=json.loads(ready[0]['plan_result'])['replay_fifo_plan_v4'];plan=data['plan']
                 plan_job=self.store.get(c['plan_job_id']);source_payload=self.source_payload_for(c,plan_job)
                 validate_whole_replay_plan(plan,planning_policy,official_raw=source_payload['raw'])
@@ -514,28 +595,37 @@ class ReplayFIFOV4:
                 try:self._fresh(c,p)
                 except HubError as exc:
                     if exc.code=='REPLAY_FIFO_FRESH_SOURCE_REQUIRED':
+                        # A short-lived observation would expire unused. Keep
+                        # the original plan and re-evaluate on the next tick.
+                        with self.store.read_transaction() as db:
+                            _,blocked=self._download_gate(db,p)
+                        if blocked:return blocked
                         deferred.append({'candidate_id':c['candidate_id'],'reason':exc.code,'refresh_job_id':self.request_refresh(c['candidate_id'])});continue
                     with self.store.transaction() as db:db.execute("UPDATE replay_fifo_v4 SET state='hold',reason=?,updated_at=? WHERE candidate_id=?",(exc.code,self.clock(),c['candidate_id']))
                     deferred.append({'candidate_id':c['candidate_id'],'reason':exc.code});continue
                 break
-            day=datetime.fromtimestamp(self.clock(),ZoneInfo(p['dispatch_timezone'])).date().isoformat()
+            else:
+                return {'state':'waiting_backlog','reason':'REPLAY_FIFO_SCAN_LIMIT','created':[],'deferred':deferred}
             with self.store.transaction() as db:
-                # Moderation and unrelated holds/unknown results are not a
-                # global queue fence. Normal Worker/profile/heavy locks still
-                # serialize heavy work; each source keeps its own one-use gate.
-                if db.execute("SELECT 1 FROM jobs WHERE queue='video' AND state='processing' AND job_type IN (?,?) LIMIT 1",(DOWNLOAD_JOB,PUBLISH_JOB)).fetchone():return {'state':'heavy_worker_busy','created':[]}
-                used=db.execute('SELECT COUNT(*) FROM replay_fifo_dispatches_v4 WHERE local_day=?',(day,)).fetchone()[0]
-                if used>=p['max_download_dispatches_per_day']:return {'state':'daily_dispatch_limit','created':[],'registered_backlog_preserved':True}
+                day,blocked=self._download_gate(db,p)
+                if blocked:return blocked
                 row=db.execute(f"""SELECT f.*,j.result AS plan_result FROM replay_fifo_v4 f JOIN jobs j ON j.job_id=f.plan_job_id
                     WHERE f.state='plan_queued' AND f.download_job_id IS NULL AND f.policy_sha256=? AND j.state='completed'
+                    AND {REFRESH_READY_SQL}
                     AND j.job_type=? AND j.policy_version=? AND NOT EXISTS(SELECT 1 FROM publications p WHERE p.source_platform='youtube'
                     AND p.source_id=f.source_id) AND NOT EXISTS(SELECT 1 FROM jobs x WHERE x.source_platform='youtube'
                     AND x.source_id=f.source_id AND x.job_type IN ({marks}) AND x.job_id<>f.plan_job_id
                     AND x.job_id NOT IN (SELECT job_id FROM replay_fifo_retired_jobs_v4))
                     ORDER BY f.actual_end,f.source_id LIMIT 1""",(p['_sha256'],PLAN_JOB,VERSION,*ASSET_JOBS)).fetchone()
                 if not row:return {'state':'idle','created':[]}
-                if row['candidate_id']!=c['candidate_id']:return {'state':'changed','created':[]}
-                self._fresh(c,p)
+                if (row['candidate_id']!=c['candidate_id'] or row['refresh_job_id']!=c['refresh_job_id']
+                        or self._refresh_barrier(db,row)):return {'state':'changed','created':[]}
+                # The observation can expire between the scan and BEGIN IMMEDIATE.
+                # Release the transaction and let the next scan arrange a refresh.
+                try:self._fresh(c,p)
+                except HubError as exc:
+                    if exc.code!='REPLAY_FIFO_FRESH_SOURCE_REQUIRED':raise
+                    return {'state':'changed','reason':exc.code,'created':[],'deferred':deferred}
                 data=json.loads(row['plan_result'])['replay_fifo_plan_v4'];plan=data['plan']
                 if data['candidate_id']!=c['candidate_id'] or data['plan_sha256']!=sha(plan):fail('REPLAY_FIFO_PLAN_BINDING_CHANGED')
                 plan_job=self.store.get(c['plan_job_id']);source_payload=self.source_payload_for(c,plan_job)
@@ -670,6 +760,15 @@ class ReplayFIFOV4:
                     if external:
                         db.execute("UPDATE replay_fifo_v4 SET state='existing',reason=?,updated_at=? WHERE candidate_id=?",(external,self.clock(),row['candidate_id']))
                         changed.append(row['candidate_id']);continue
+                    # Publication and download evidence retain precedence. A
+                    # pending/failed refresh outranks an older completed plan.
+                    barrier=None if publication_id else self._refresh_barrier(db,row)
+                    if barrier:
+                        if (state,reason)!=barrier:
+                            db.execute('UPDATE replay_fifo_v4 SET state=?,reason=?,updated_at=? WHERE candidate_id=?',
+                                (*barrier,self.clock(),row['candidate_id']))
+                            changed.append(row['candidate_id'])
+                        continue
                     for key,done in (('publication_job_id','publication_queued'),('download_job_id','download_completed'),('plan_job_id','plan_queued'),('refresh_job_id','registered')):
                         ident=publication_id if key=='publication_job_id' else row[key]
                         if not ident:continue

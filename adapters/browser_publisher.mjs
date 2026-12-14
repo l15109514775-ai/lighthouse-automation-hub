@@ -1,4 +1,5 @@
 // First-party browser UI transport. No private API, stealth, proxy or CAPTCHA solver.
+import {captionBinding,sourceMatcher} from './tweet_caption.mjs';
 import fs from 'node:fs/promises';
 import {assertPublicationWindow} from './publication_window.mjs';
 import {classifyPublisherError} from './browser_publish_errors.mjs';
@@ -16,7 +17,7 @@ if(spec.version!=='bilibili-ui-transport-v1'||!/^[-a-f0-9]{36}$/.test(spec.job_i
  !/^[-a-f0-9]{36}$/.test(spec.attempt_id)||!/^\d{1,30}$/.test(spec.target_site_uid)||
  spec.target_site_uid!==process.env.BILIBILI_EXPECTED_SITE_UID||typeof spec.caption!=='string'||spec.caption.length>10000||
  !/^https:\/\/x\.com\/(?:example_handle_a|example_handle_b)\/status\/\d+$/.test(spec.source_url)||
- !spec.caption.includes(spec.source_url)||!['publish','lookup','upload_probe'].includes(spec.mode))throw new Error('SPEC_INVALID');
+ !captionBinding(spec.caption,spec.source_url)||!['publish','lookup','upload_probe'].includes(spec.mode))throw new Error('SPEC_INVALID');
 const jobRoot=await fs.realpath(path.join(root,'media',spec.job_id));
 const attempt=path.join(jobRoot,'website-attempts',spec.attempt_id);
 await fs.mkdir(attempt,{recursive:true,mode:0o700});
@@ -33,8 +34,9 @@ async function write(name,value){const f=path.join(attempt,name);await fs.writeF
 const clean=s=>s.replace(/^\u200B/,'').trimEnd();
  let context,clicked=false,stage='launch';
 process.on('SIGTERM',()=>{context?.close().finally(()=>process.exit(0));});
+const sourcePattern=sourceMatcher(spec.source_url);
 async function findResult(page){
- const matches=page.locator('.dyn-card-opus__summary').filter({hasText:spec.source_url});
+ const matches=page.locator('.dyn-card-opus__summary').filter({hasText:sourcePattern});
  const count=await matches.count();if(count===0)return null;
  if(count!==1)throw new Error('DUPLICATE_RESULT_AMBIGUOUS');
  const summary=matches;
@@ -57,7 +59,7 @@ async function findResult(page){
   state:'detail_not_yet_verified',publish_requested:spec.mode==='publish'});
  // DOMContentLoaded precedes the client-rendered post. A zero immediate count
  // used to turn a successful send into an unknown result during reconciliation.
- try{await detail.getByText(spec.source_url,{exact:false}).first().waitFor({state:'visible',timeout:30000});}
+ try{await detail.getByText(sourcePattern).first().waitFor({state:'visible',timeout:30000});}
  catch{await detail.screenshot({path:path.join(attempt,'candidate-unverified.png'),timeout:5000}).catch(()=>{});
   throw new Error('RESULT_SOURCE_UNVERIFIED');}
  try{await detail.waitForFunction(()=>[...document.images].some(e=>/\.hdslb\.com\//.test(e.currentSrc)&&
@@ -94,7 +96,7 @@ try{
  stage='lookup_existing';const existing=await findResult(page);
  await page.screenshot({path:path.join(attempt,'lookup.png'),fullPage:false});
  await write('lookup.json',{mode:spec.mode,source_url:spec.source_url,visited_url:page.url(),found:!!existing,
-  visible_source_matches:await page.locator('.dyn-card-opus__summary').filter({hasText:spec.source_url}).count(),
+  visible_source_matches:await page.locator('.dyn-card-opus__summary').filter({hasText:sourcePattern}).count(),
   actual_site_uid:actual,checked_at:new Date().toISOString()});
  if(existing){await write('result.json',{state:'existing_visible',evidence:existing});}
  else if(spec.mode==='lookup'){await write('result.json',{state:'not_found_result_unknown',sent:false});}
@@ -104,7 +106,7 @@ try{
   const previousText=clean(await body.innerText());
   const existingImages=page.locator('.bili-pics-uploader__item');
   const imageCount=await existingImages.count();
-  if((previousText&&!previousText.includes(spec.source_url))||(imageCount&&!previousText.includes(spec.source_url)))
+  if((previousText||imageCount) && (previousText!==spec.caption || !sourcePattern.test(previousText)))
    throw new Error('UNRELATED_DRAFT_REQUIRES_REVIEW');
   if(imageCount){
    if(imageCount!==1)throw new Error('EXISTING_DRAFT_IMAGES_REQUIRE_REVIEW');

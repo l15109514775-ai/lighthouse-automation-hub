@@ -6,6 +6,8 @@ then grants one send. Neither retries nor a restarted process blindly resend.
 import json
 import os
 from pathlib import Path
+import re
+import stat
 import subprocess
 import time
 import uuid
@@ -16,7 +18,25 @@ from .errors import HubError, PublishUnknown
 from .evidence import sha256_file
 from .locks import resource_guard
 from .supervised_web import SupervisedWeb, KIND
-from .machine_tweets import owner_backfill_authorization
+from .machine_tweets import active_backfill
+
+
+def _browser_document(path):
+    try:
+        meta=path.lstat()
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or meta.st_size>262144 or
+                path.resolve()!=path.absolute()):
+            raise ValueError()
+        with path.open('rb') as stream:
+            data=stream.read(262145)
+        if len(data)>262144:
+            raise ValueError()
+        doc=json.loads(data)
+        if not isinstance(doc,dict):
+            raise ValueError()
+        return doc
+    except (OSError,ValueError,RecursionError):
+        raise HubError('WEB_PUBLICATION_EVIDENCE_INVALID',review=True) from None
 
 
 def run_reviewed_tweet(settings, store, job_id):
@@ -51,8 +71,8 @@ def _run_website(settings,store,job_id,service,kind,principal):
             expires=posted+service.policy()['max_post_age_seconds']
             # run_machine_tweet() is called with the parent tweet_process id, so
             # the authorization is looked up on the job's own source id.
-            auth=owner_backfill_authorization(settings,job['source_id'])
-            if auth and time.time()<=auth['not_after']:
+            auth=active_backfill(settings,job)
+            if auth:
                 expires=max(expires,auth['not_after'])
                 spec['owner_backfill']={'source_id':job['source_id'],'authorized_at':auth['authorized_at'],
                     'not_after':auth['not_after'],'reference':auth['reference']}
@@ -67,19 +87,22 @@ def _run_website(settings,store,job_id,service,kind,principal):
                    XDG_CONFIG_HOME='/tmp/lighthouse-browser-config',XDG_CACHE_HOME='/tmp/lighthouse-browser-cache')
         proc = subprocess.Popen(['node', str(settings.root/'adapters/browser_publisher.mjs')],
                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
-        proc.stdin.write(encode(spec).encode('utf-8')); proc.stdin.close()
         reserved = unresolved
         try:
+            proc.stdin.write(encode(spec).encode('utf-8')); proc.stdin.close()
             deadline = time.monotonic()+18*60
             preparation_deadline = time.monotonic()+300
             while time.monotonic()<deadline:
                 result_file = folder/'result.json'
                 if result_file.exists():
-                    outcome = json.loads(result_file.read_text('utf-8'))
-                    if outcome['state'] in ('published_visible', 'existing_visible'):
-                        evidence = outcome['evidence']
+                    outcome = _browser_document(result_file)
+                    if outcome.get('state') in ('published_visible', 'existing_visible'):
+                        evidence = outcome.get('evidence')
+                        if not isinstance(evidence,dict):
+                            raise HubError('WEB_PUBLICATION_EVIDENCE_INVALID',review=True)
                         evidence_file = folder/'visible-result.json'
-                        evidence_file.write_text(encode(evidence), 'utf-8')
+                        with evidence_file.open('x',encoding='utf-8') as out:
+                            out.write(encode(evidence));out.flush();os.fsync(out.fileno())
                         if not reserved:
                             permit = service.reserve(principal, job_id, site_uid=spec['target_site_uid'],
                                 artifact_sha256=spec['artifact_sha256'], caption_sha256=manifest['caption_sha256'])
@@ -90,10 +113,12 @@ def _run_website(settings,store,job_id,service,kind,principal):
                         if outcome.get('error_code')=='AUTH_EXPIRED':
                             store.event('auth.expired',{'job_id':job_id,'component':'bilibili_website'},dedup_key='web-auth:'+job_id)
                         raise PublishUnknown()
-                    raise HubError(outcome.get('error_code', 'WEB_PUBLICATION_BLOCKED'), review=principal=='maintenance')
+                    error=outcome.get('error_code')
+                    safe=error if isinstance(error,str) and re.fullmatch('[A-Z][A-Z0-9_]{0,95}',error) else 'WEB_PUBLICATION_BLOCKED'
+                    raise HubError(safe, review=principal=='maintenance')
                 ready = folder/'ready.json'
                 if ready.exists() and not reserved:
-                    actual = json.loads(ready.read_text('utf-8'))
+                    actual = _browser_document(ready)
                     if (actual.get('attempt_id') != attempt_id or actual.get('site_uid') != spec['target_site_uid'] or
                             actual.get('artifact_sha256') != spec['artifact_sha256'] or
                             actual.get('caption_sha256') != manifest['caption_sha256']):
@@ -114,6 +139,17 @@ def _run_website(settings,store,job_id,service,kind,principal):
                     raise HubError('WEB_DRAFT_PREPARATION_TIMEOUT', retryable=True)
                 time.sleep(0.25)
             raise PublishUnknown() if reserved else HubError('WEB_DRAFT_PREPARATION_TIMEOUT', retryable=True)
+        except (HubError,OSError,TypeError,ValueError,RecursionError) as exc:
+            code=exc.code if isinstance(exc,HubError) else 'WEB_PUBLICATION_IO_ERROR'
+            if not isinstance(code,str) or not re.fullmatch('[A-Z][A-Z0-9_]{0,95}',code):
+                code='WEB_PUBLICATION_BLOCKED'
+            store.audit(principal,'web_dispatch_interrupted',job_id,
+                        encode({'reserved':reserved,'attempt_id':attempt_id,'code':code}))
+            if reserved:
+                raise PublishUnknown() from None
+            if isinstance(exc,HubError):
+                raise
+            raise HubError(code,review=True) from None
         finally:
             # The result is written before the Node transport's finally closes
             # Chromium. Give that cleanup its bounded natural exit window first.

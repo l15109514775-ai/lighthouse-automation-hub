@@ -1,5 +1,23 @@
 # Official discovery recovery — 2026-11-10
 
+## Tokyo RSS fallback (2026-12-06)
+
+The scheduler uses `HUB_CHISE_RSS_SINCE` for the Chise-only Atom feed every 30 minutes.
+The system and acquisition workers enable track admission with `HUB_RSS_TRACK_POLICY=chise-v2`.
+The system worker requires the shared `services.hub.youtube_access` module to observe the same persistent access pause as the downloader.
+
+An upcoming or still-live entry stays in `replay_rss_candidates_v1` until a later observation.
+For an ended public replay, the acquisition worker checks a short range from each selected audio and video track.
+An ordinary sign-in request or incomplete public details can schedule one attempt with the pinned dedicated profile.
+Each access mode has a unique job and a durable reservation made before the first request. An interrupted reservation requires review.
+Only a verified pair of HTTP 206 receipts and matching channel, video, visibility and end-time evidence can admit the source to FIFO.
+An access restriction or rate limit stops acquisition for review. The worker retains the original evidence and performs no automatic account rotation.
+
+For troubleshooting, inspect the candidate state and error, the `rss_track_check_v2` job, and the
+`rss_track_check_started_v2` and `rss_dual_track_admitted_v2` audit entries. A verified dedicated
+receipt authorizes normal freshness checks for that same video during download. The ordinary FIFO,
+publication reconciliation and retention jobs continue to own delivery after admission.
+
 The owner reported that `_nadmR0WzqI` had not started downloading. Direct inspection
 found no matching `youtube_videos`, FIFO or source-specific job record. The most
 recent official monitoring job predated this replay. A healthy acquisition worker

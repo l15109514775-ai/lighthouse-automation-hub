@@ -1,0 +1,85 @@
+diff --git a/src/core.mjs b/src/core.mjs
+index cedeaef..f56a95e 100644
+--- a/src/core.mjs
++++ b/src/core.mjs
+@@ -160 +160,4 @@ export function checkGlyphs(strings, fontList, issues) {
+-    if ([9, 10, 13, 0x200d, 0xfe0e, 0xfe0f].includes(cp) || (cp >= 0xe0020 && cp <= 0xe007f)) continue;
++    // Unicode16 §23.2.1: WORD JOINER has no width and controls line breaking;
++    // it requires no display glyph. Preserve it in text/HTML, as with ZWJ.
++    // https://www.unicode.org/versions/Unicode16.0.0/core-spec/chapter-23/
++    if ([9, 10, 13, 0x200d, 0x2060, 0xfe0e, 0xfe0f].includes(cp) || (cp >= 0xe0020 && cp <= 0xe007f)) continue;
+diff --git a/tests/regression.test.mjs b/tests/regression.test.mjs
+index 17edfd5..35f8b51 100644
+--- a/tests/regression.test.mjs
++++ b/tests/regression.test.mjs
+@@ -7 +7,2 @@ import { ROOT, at } from '../src/paths.mjs';
+-import { validateInput } from '../src/core.mjs';
++import { validateInput, checkGlyphs, loadFonts, sha256 } from '../src/core.mjs';
++import { Renderer } from '../src/renderer.mjs';
+@@ -123,0 +125,66 @@ test('本地启动在浏览器缺失时中止，不发布可用网页地址', as
++
++// Narrow U+2060 regression; original manual checks and templates remain intact.
++const wordJoinerRenderer = new Renderer();
++const wordJoinerBase = JSON.parse(await fs.readFile(at('examples', 'short.json'), 'utf8'));
++const wordJoinerOutput = process.env.WORD_JOINER_TEST_OUTPUT || at('test-results', 'word-joiner');
++const wordJoinerRecords = [];
++after(async () => {
++  await wordJoinerRenderer.close();
++  await fs.mkdir(wordJoinerOutput, { recursive: true });
++  await fs.writeFile(path.join(wordJoinerOutput, 'summary.json'), JSON.stringify({ testDataOnly: true, externalCalls: 0,
++    textNormalized: false, templateModified: false, records: wordJoinerRecords }, null, 2) + '\n');
++});
++
++test('WORD JOINER controls line breaking without a required visible glyph', async () => {
++  const fonts = await loadFonts();
++  const issues = [];
++  checkGlyphs(['中文\u2060中文', 'A\u2060+B'], fonts, issues);
++  assert.equal(issues.some(i => i.code === 'GLYPH_MISSING'), false);
++  const missing = [];
++  checkGlyphs(['中文\u2060\u{10ffff}'], fonts, missing);
++  assert.equal(missing.filter(i => i.code === 'GLYPH_MISSING').length, 1);
++  assert.match(missing[0].message, /U\+10FFFF/);
++  assert.doesNotMatch(missing[0].message, /U\+2060/);
++});
++
++async function renderWordJoiner(translation) {
++  const input = structuredClone(wordJoinerBase);
++  input.post.originalText = 'Owned test original\u2060text';
++  input.post.translation = translation;
++  input.post.review = { sourceConfirmed: false, translationConfirmed: false };
++  input.post.sourceScreenshot.reviewed = false;
++  const before = JSON.stringify(input);
++  const value = await wordJoinerRenderer.render(input, { baseDir: at('examples'), outputDir: wordJoinerOutput, mode: 'preview' });
++  assert.equal(JSON.stringify(input), before);
++  const displayed = value.report.layout.translations.find(item => item.field === 'post.translation').text;
++  assert.deepEqual(Buffer.from(displayed, 'utf8'), Buffer.from(translation, 'utf8'));
++  assert.equal(displayed.includes('\u2060'), true);
++  assert.equal(value.report.checks.translationExact, true);
++  assert.equal(value.report.publishable, false); // Original real human checks stay false.
++  wordJoinerRecords.push({ report: path.join(value.dir, value.reportName), glyphCoverage: value.report.checks.glyphCoverage,
++    translationSha256: sha256(Buffer.from(translation)), renderedTextSha256: sha256(Buffer.from(displayed)),
++    humanReview: input.post.review, textPreserved: displayed === translation });
++  return value;
++}
++
++test('real Chromium keeps U+2060 bytes and passes the existing technical checks', async () => {
++  const { report, dir } = await renderWordJoiner('中文\u2060翻译保持全文与字符。');
++  assert.ok(report.png);
++  assert.equal(report.checks.glyphCoverage, true);
++  assert.equal(report.checks.quoteComplete, true);
++  assert.equal(report.checks.imagesUnchanged, true);
++  assert.equal(report.checks.mediaAspectRatios, true);
++  assert.equal(report.layout.fontsLoaded, true);
++  assert.deepEqual(report.checks.overflow, []);
++  assert.equal(report.issues.some(i => i.code === 'GLYPH_MISSING'), false);
++  assert.equal(sha256(await fs.readFile(path.join(dir, report.png.file))), report.png.sha256);
++});
++
++test('U+2060 never suppresses a genuine missing glyph in a real render', async () => {
++  const { report } = await renderWordJoiner('中文\u2060\u{10ffff}');
++  assert.equal(report.checks.glyphCoverage, false);
++  const issues = report.issues.filter(i => i.code === 'GLYPH_MISSING');
++  assert.equal(issues.length, 1);
++  assert.match(issues[0].message, /U\+10FFFF/);
++  assert.doesNotMatch(issues[0].message, /U\+2060/);
++});
