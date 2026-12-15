@@ -52,7 +52,7 @@ function verifyPhotoRetrieval(item,sourceURL){
  if(!['jpg','png','webp'].includes(format)||item.format!==format||
   item.download_url!==`https://pbs.twimg.com/media/${media[1]}?format=${format}&name=orig`)invalid();
 }
-async function verifyOfficialAuthority(evidence,source,post){
+async function verifyOfficialAuthority(evidence,source,post,role){
  const candidates=[];
  for(const descriptor of evidence.provenance){
   const bytes=await boundFile(descriptor.file,descriptor.sha256);let document;
@@ -106,7 +106,17 @@ async function verifyOfficialAuthority(evidence,source,post){
   !users.some(u=>u.id===source.author.id&&u.name===source.author.name&&u.username===source.author.username&&
    (!source.author.profile_image_url||u.profile_image_url===source.author.profile_image_url)))
   fail('MACHINE_OFFICIAL_API_SOURCE_MISMATCH');
- const keys=source.post.attachments?.media_keys||[];
+ const rawKeys=source.post.attachments?.media_keys||[];
+ if(source.animated_context){
+  const k=rawKeys[0],meta=source.media?.[k],matches=media.filter(m=>m.media_key===k);
+  const quote=graph?.relations?.find(r=>r.role==='quote')?.source;
+  if(role!=='quote_origin'||!Array.isArray(rawKeys)||rawKeys.length!==1||!quote?.official_source?.local_media?.length||
+   quote.author?.id!==source.author?.id||source.source_media_count!==1||meta?.type!=='animated_gif'||
+   matches.length!==1||stable(matches[0])!==stable(meta)||
+   stable(source.animated_context)!==stable({version:'quoted-animation-text-v1',media_key:k,content_included:false,human_review:false}))
+   fail('MACHINE_OFFICIAL_API_MEDIA_MISMATCH');
+ }
+ const keys=source.animated_context?[]:rawKeys;
  if(!Array.isArray(keys)||new Set(keys).size!==keys.length||keys.length!==evidence.media.length||
   stable(source.official_source?.local_media)!==stable(evidence.media))
   fail('MACHINE_OFFICIAL_API_MEDIA_MISMATCH');
@@ -128,9 +138,9 @@ if(ticket.version!=='machine-render-authorization-api-v2'||ticket.policy!=='mach
  ticket.publication_authorized!==false||ticket.human_review!==false||ticket.input_sha256!==sha256(raw)||input.testFixture||input.machineSchemaVersion!=='official-reference-cards-v2')
  fail('MACHINE_OFFICIAL_TICKET_INVALID');
 const cards=[{role:'post',post:input.post,field:'post'},
- ...['parent','quote'].filter(role=>input.contextPosts&&Object.hasOwn(input.contextPosts,role)).map(role=>({role,post:input.contextPosts[role],field:role==='parent'?'post.parent':'post.quoted'}))];
+ ...['parent','quote','quote_origin'].filter(role=>input.contextPosts&&Object.hasOwn(input.contextPosts,role)).map(role=>({role,post:input.contextPosts[role],field:role==='parent'?'post.parent':role==='quote'?'post.quoted':'post.quoted.origin'}))];
 const posts=cards;
-if(!Array.isArray(ticket.nodes)||ticket.nodes.length!==cards.length||cards.length>3||
+if(!Array.isArray(ticket.nodes)||ticket.nodes.length!==cards.length||cards.length>4||
  new Set(cards.map(x=>x.post?.id)).size!==cards.length||!input.contextPosts||typeof input.contextPosts!=='object')
  fail('MACHINE_OFFICIAL_NODE_SET_INVALID');
 let graph;
@@ -151,7 +161,7 @@ for(const [index,{post:p,field}]of posts.entries()){
   fail('MACHINE_OFFICIAL_SOURCE_BINDING_INVALID');
  for(const proof of s.provenance)await boundFile(proof.file,proof.sha256);
  if(s.source_screenshot!==null)fail('MACHINE_OFFICIAL_SCREENSHOT_BINDING_INVALID');
- const apiProof=await verifyOfficialAuthority(s,source,p);
+ const apiProof=await verifyOfficialAuthority(s,source,p,cards[index].role);
  for(const [i,media]of p.media.entries()){
   const record=s.media[i];if(record.index!==i+1||path.resolve(record.file)!==path.resolve(media.file)||record.completeness!=='complete')
    fail('MACHINE_OFFICIAL_MEDIA_BINDING_INVALID');
@@ -163,29 +173,33 @@ for(const [index,{post:p,field}]of posts.entries()){
  if(index===0){
   graph=source.reference_context;
   if(!graph||graph.version!=='x-official-reference-context-v2'||graph.human_review!==false||
-   stable(graph)!==stable(input.reference_context)||stable(graph.expansion)!==stable({max_depth:1,complete:true,unexpanded_relations:[]})||
-   !Array.isArray(graph.relations)||graph.relations.length>2)fail('MACHINE_OFFICIAL_REFERENCE_GRAPH_INVALID');
+   stable(graph)!==stable(input.reference_context)||stable(graph.expansion)!==stable({max_depth:input.contextPosts.quote_origin?2:1,complete:true,unexpanded_relations:[]})||
+   !Array.isArray(graph.relations)||graph.relations.length>3)fail('MACHINE_OFFICIAL_REFERENCE_GRAPH_INVALID');
   const roles=graph.relations.map(r=>r.role),ids=graph.relations.map(r=>r.post_id);
-  const kind=roles.length===2?'reply_quote':roles.includes('parent')?'reply':roles.includes('quote')?'quote':'original';
+  const direct=graph.relations.filter(r=>r.role!=='quote_origin');
+  if(roles.includes('quote_origin')&&!roles.includes('quote'))fail('MACHINE_OFFICIAL_REFERENCE_GRAPH_INVALID');
+  const kind=direct.length===2?'reply_quote':roles.includes('parent')?'reply':roles.includes('quote')?'quote':'original';
   if(new Set(roles).size!==roles.length||new Set(ids).size!==ids.length||ids.includes(p.id)||
    graph.relationship_type!==kind||stable(p.relationship)!==stable({type:kind})||
    p.sourceQuote!==(roles.includes('quote')?'present':'none')||
    stable(Object.keys(input.contextPosts).sort())!==stable([...roles].sort())||
-   stable(refs.map(r=>[r.type,r.id]).sort())!==stable(graph.relations.map(r=>[r.type,r.post_id]).sort()))
+   stable(refs.map(r=>[r.type,r.id]).sort())!==stable(direct.map(r=>[r.type,r.post_id]).sort()))
    fail('MACHINE_OFFICIAL_REFERENCE_GRAPH_INVALID');
   for(const relation of graph.relations){
-   if(relation.role!==({replied_to:'parent',quoted:'quote'})[relation.type]||
+   if((relation.role==='quote_origin'?relation.type!=='quoted':relation.role!==({replied_to:'parent',quoted:'quote'})[relation.type])||
     relation.post_id!==relation.source?.post?.id||!input.contextPosts[relation.role]||
     input.contextPosts[relation.role].id!==relation.post_id)fail('MACHINE_OFFICIAL_REFERENCE_GRAPH_INVALID');
   }
  }else{
   const edge=graph.relations.find(r=>r.role===role);
-  if(!edge||edge.post_id!==p.id||stable(edge.source)!==stable(source)||refs.length||
+  if(!edge||edge.post_id!==p.id||stable(edge.source)!==stable(source)||
+   stable(refs)!==stable(role==='quote'&&input.contextPosts.quote_origin?[{type:'quoted',id:input.contextPosts.quote_origin.id}]:[])||
    stable(p.relationship)!==stable({type:'original'})||p.sourceQuote!=='none')
    fail('MACHINE_OFFICIAL_REFERENCE_GRAPH_INVALID');
  }
  const assessment=m.assessment;
- if(m.contract_version!=='model-text-contract-v7'||m.version!=='machine-render-model-evidence-api-v2'||m.evidence_kind!==s.evidence_kind||m.human_review!==false||m.post_id!==p.id||
+ if((m.contract_version==='model-text-contract-v9'?
+     role!=='quote_origin'||!source.animated_context:!['model-text-contract-v7'].includes(m.contract_version))||m.version!=='machine-render-model-evidence-api-v2'||m.evidence_kind!==s.evidence_kind||m.human_review!==false||m.post_id!==p.id||
   m.source_evidence_sha256!==t.source_evidence.sha256||m.translation_sha256!==sha256(p.translation)||
   assessment?.version!=='model-receipt-v1'||assessment.human_review!==false||assessment.proof_integrity_passed!==true||
   assessment.separate_requests_verified!==true||assessment.qa_recommends_pass!==true||
@@ -214,7 +228,8 @@ class ExtendedRenderer extends Renderer{
 const renderer=new ExtendedRenderer();let page;
 try{
  const documents=[],upstream=[],allAssets=[],translations=[],imageExpectations=[];
- const labelFor=role=>role==='parent'?'回复原帖':role==='quote'?'被引用原帖':
+ const labelFor=role=>role==='quote_origin'?
+  (graph.relations.find(r=>r.role===role).source.animated_context?'画师动图原帖（仅译文字，未附动图）':'被引用帖引用的原帖'):role==='parent'?'回复原帖':role==='quote'?'被引用原帖':
   ({original:'主播原帖',reply:'主播回复',quote:'主播引推（引用）',reply_quote:'主播主帖（同时回复并引用）'})[graph.relationship_type];
  const fonts=await loadFonts(),template=await loadTemplate();
  for(const card of cards){
@@ -222,11 +237,19 @@ try{
   // its real typed relationship and source references and is checked above.
   const view=structuredClone(card.post);view.relationship={type:'original'};view.sourceQuote='none';view.quote=null;
   const item={schemaVersion:1,displayTimezone:input.displayTimezone,post:view};
-  const result=await renderer.render(item,{baseDir:path.dirname(inputFile),outputDir:path.join(outputDir,'upstream-human-check-'+card.role),allowedRoot:root,mode:'preview'});
+  // Validate each batch under the unchanged four-photo human schema.
+  // The final document and byte/geometry checks still use every image in order.
+  if(view.media.length>8)fail('MACHINE_OFFICIAL_MEDIA_LIMIT');
+  for(let offset=0;offset<Math.max(view.media.length,1);offset+=4){
+  const batch=view.media.slice(offset,offset+4);
+  const preview={...item,post:{...view,media:batch,sourceMediaCount:batch.length}};
+  const folder='upstream-human-check-'+card.role+(offset?'-'+offset:'');
+  const result=await renderer.render(preview,{baseDir:path.dirname(inputFile),outputDir:path.join(outputDir,folder),allowedRoot:root,mode:'preview'});
   if(!result.report.png||result.report.issues.some(i=>i.severity==='error'&&!manualCodes.has(i.code))||
    !['translationExact','quoteComplete','imagesUnchanged','mediaAspectRatios','glyphCoverage'].every(k=>result.report.checks[k]===true)||
    result.report.checks.overflow?.length)fail('MACHINE_OFFICIAL_UPSTREAM_TECHNICAL_CHECK_FAILED');
   upstream.push(result.report);allAssets.push(...result.report.assets);
+  }
   const issues=[],assets=await loadAssets(item,path.dirname(inputFile),issues,root);
   if(issues.some(i=>i.severity==='error'))fail('MACHINE_OFFICIAL_ASSET_INVALID');
   const doc=buildDocument(item,template,assets),mapField=value=>card.field+value.slice(4);
@@ -268,7 +291,7 @@ try{
  let pngWidth=layout.width*template.scale,pngHeight=layout.height*template.scale,normalization=null;
  const MAX_BYTES=Number(process.env.HUB_RENDER_MAX_BYTES||3145728),MAX_HEIGHT=Number(process.env.HUB_RENDER_MAX_HEIGHT||4096);
  if(bytes.length>MAX_BYTES||pngHeight>MAX_HEIGHT){
-  const requireFromCompositor=createRequire('/opt/lighthouse-hub/compositor/package.json');
+  const requireFromCompositor=createRequire(new URL('../compositor/package.json',import.meta.url));
   const sharp=requireFromCompositor('sharp');
   const meta=await sharp(bytes).metadata();
   let targetHeight=meta.height,targetWidth=meta.width;
@@ -293,7 +316,7 @@ try{
   template:upstream[0].template,fonts:upstream[0].fonts,expected_quotes:cards.filter(c=>c.role!=='post').map(c=>c.field),
   layout:{...layout,images:layout.images.map(({src,...rest})=>rest)},
   png:{file:png,sha256:sha256(bytes),bytes:bytes.length,width:pngWidth,height:pngHeight},normalization,
-  limitations:['Only complete direct replies/quotes are supported. Nested or missing relations fail closed.',
+  limitations:['Only complete direct replies/quotes are supported. One nested quote is supported. Missing edges fail closed.',
    'Cards reuse the unchanged compositor template/fonts; neutral per-card views do not replace the separately verified typed graph.',
    'No human review, screenshot, image-text translation or publication authority is fabricated.']};
  await fs.writeFile(path.join(outputDir,'machine-render-api-v2-result.json'),JSON.stringify(report,null,2),{mode:0o600});

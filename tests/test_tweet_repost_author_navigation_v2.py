@@ -68,7 +68,8 @@ def test_authority_is_actual_profile_route_and_return_binding_not_logged_uid(nat
 
 def test_legacy_v1_observation_keeps_zero_author_navigation(tmp_path):
     from tests.test_tweet_repost_check_v1 import write_observation
-    spec={'check_job_id':'00000000-0000-4000-8000-000000000001','target_name':'Owned native account',
+    spec={'caption':'Owned legacy https://x.com/owned/status/913','source_url':'https://x.com/owned/status/913',
+        'check_job_id':'00000000-0000-4000-8000-000000000001','target_name':'Owned native account',
         'external_id':'1266077623570661433','url':'https://t.bilibili.com/1266077623570661433','not_before':time.time()-300,
         'attempt_id':'00000000-0000-4000-8000-000000000002'}
     settings=SimpleNamespace(root=tmp_path);ref=write_observation(settings,spec,lambda:None)

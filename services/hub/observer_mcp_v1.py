@@ -480,6 +480,13 @@ def current_incidents(body):
             action='核实该视频的公开状态。其他录播能否采集请查看全局采集状态。'
         elif scope=='rss_candidate' and code=='YOUTUBE_PLAYER_CHALLENGE':
             summary,action=GUIDANCE['challenge']
+        if scope=='job' and code in ('X_MEDIA_KEYS_INVALID','X_NESTED_REFERENCE_UNSUPPORTED'):
+            summary=('原帖或引用帖的图片数量、标识或顺序未通过校验。' if code=='X_MEDIA_KEYS_INVALID'
+                     else '引用链不完整或超出支持的层级。')
+            action='核对原始回执、图片与引用关系，再查重。不要直接重发。'
+        if scope=='job' and code=='API_SERVER_ERROR' and evidence.get('job_type')=='tweet_process':
+            summary='推文处理请求收到上游服务端错误。'
+            action='核对模型调用和发布账本，确认故障阶段后再处理。'
         issues.append(dict(scope=scope,category=category,code=code,disposition=disposition,severity=severity,
                            summary=summary,next_action=action,**evidence))
 
@@ -592,6 +599,7 @@ def current_incidents(body):
                 continue  # The FIFO entry carries the real check time. The job time merely parks the lease.
             if state=='retry_scheduled' and not coordinator_wait and job.get('retry_at') is not None:
                 facts['retry_at']=job['retry_at']
+            if job['job_type']=='tweet_process' and code=='API_SERVER_ERROR':facts['job_type']='tweet_process'
             add('job',reason,code or 'JOB_'+state.upper(),
                 'schedule_unconfirmed' if coordinator_wait else 'scheduled_retry' if state=='retry_scheduled' else
                 'reconcile_publication' if reason in ('draft','publish_result') else 'operator_review',

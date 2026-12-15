@@ -134,7 +134,9 @@ def test_global_publications_and_tombstones_are_sent_as_known_ids_across_old_pol
         with store.transaction() as db:
             db.execute('INSERT INTO publications VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                 ('owned-' + post_id, ident, 'bilibili', 'x', post_id,
-                 'site_uid:' + settings.config['target_bilibili_site_uid'], kind, state, None, None, time.time()))
+                 'site_uid:' + settings.config['target_bilibili_site_uid'], kind, state,
+                 '910301' if state=='completed' else None,
+                 'https://t.bilibili.com/910301' if state=='completed' else None, time.time()))
         originals.append(store.get(ident))
     marked = store.enqueue('x', '305', 'tweet_process', 'tweet', source('305'), V2)
     with store.transaction() as db:

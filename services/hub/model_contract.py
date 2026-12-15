@@ -12,7 +12,8 @@ VERSION='model-text-contract-v5'
 V6='model-text-contract-v6'
 V7='model-text-contract-v7'
 REVISION_CONTRACTS=(VERSION,V6,V7)
-SUPPORTED_CONTRACTS=('model-text-contract-v1',V2,V3,V4,VERSION,V6,V7)
+V9='model-text-contract-v9'
+SUPPORTED_CONTRACTS=('model-text-contract-v1',V2,V3,V4,VERSION,V6,V7,V9)
 
 
 def strict_json(data):
@@ -61,6 +62,18 @@ def parse_response(envelope,phase,style):
 def payload_for(phase,source,translation,style,model,maximum,*,contract=VERSION,revision=None):
     if phase not in ('translation','quality'):raise HubError('MODEL_PHASE_INVALID',review=True)
     if contract not in SUPPORTED_CONTRACTS:raise HubError('MODEL_CONTRACT_UNSUPPORTED',review=True)
+    if contract==V9:
+        # A single, owner-scoped correction for illustration captions. Keep
+        # the independent quality request identical to the original rubric.
+        if revision is not None:raise HubError('MODEL_REVISION_LIMIT_REACHED',review=True)
+        body=payload_for(phase,source,translation,style,model,maximum,contract=V7)
+        if phase=='translation':
+            hint=(' 画师配文中，描述动作或姿势时，不要擅加动作对象、受众或动机。'
+                  '动物或角色的「威嚇する」可译为「摆出威吓姿势的」，不译成抗议示威，也不添加“人”。'
+                  '保留角色昵称、原文表情、换行、标签及链接。')
+            if style=='openai_responses':body['instructions']+=hint
+            else:body['messages'][0]['content']+=hint
+        return body
     if revision is not None:
         if (contract not in REVISION_CONTRACTS or not isinstance(revision,dict) or set(revision)!={'previous_translation','quality_issues'} or
                 not isinstance(revision['previous_translation'],str) or not revision['previous_translation'].strip() or
@@ -114,7 +127,17 @@ def payload_for(phase,source,translation,style,model,maximum,*,contract=VERSION,
         if contract==V7:
             graph=source.get('reference_context',{})
             relations=graph.get('relations',[]) if isinstance(graph,dict) else []
-            if not isinstance(relations,list) or len(relations)>2:raise HubError('MODEL_REFERENCE_CONTEXT_INVALID',review=True)
+            if not isinstance(relations,list) or len(relations)>3:raise HubError('MODEL_REFERENCE_CONTEXT_INVALID',review=True)
+            if any(isinstance(edge,dict) and edge.get('role')=='quote_origin' for edge in relations):
+                # Keep the second-hop text out of direct_relations. It has its own
+                # independently translated and reviewed card.
+                from .machine_tweets_api import official_reference_graph
+                try:
+                    official_reference_graph({'nodes':[{'role':'post','source':source}]+[
+                        {'role':r['role'],'source':r['source']} for r in relations]})
+                except (HubError,KeyError,TypeError):raise HubError('MODEL_REFERENCE_CONTEXT_INVALID',review=True) from None
+                relations=[edge for edge in relations if edge['role']!='quote_origin']
+            if len(relations)>2:raise HubError('MODEL_REFERENCE_CONTEXT_INVALID',review=True)
             direct=[]
             for relation in relations:
                 try:

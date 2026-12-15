@@ -45,7 +45,7 @@ PERIODIC = {'x_discovery', 'youtube_discovery', 'youtube_feed', 'youtube_live_mo
             'maintenance', 'backup', 'cleanup', 'bilibili_token_check', 'tweet_machine_reconcile',
             'tweet_web_reconcile', 'bilibili_reconcile'}
 TRANSLATION_SOURCE = re.compile(
-    r'^(?P<parent>[a-f0-9-]{36}):(?P<role>[A-Za-z0-9_.-]{1,64})(?P<edition>:v8)?(?::revision-(?P<index>[1-9][0-9]{0,3}))?$')
+    r'^(?P<parent>[a-f0-9-]{36}):(?P<role>[A-Za-z0-9_.-]{1,64})(?P<edition>:v[89])?(?::revision-(?P<index>[1-9][0-9]{0,3}))?$')
 CN = timezone(timedelta(hours=8), 'Asia/Shanghai')
 
 
@@ -638,8 +638,8 @@ def published_translation_successor(db, row, tables):
             base=parent+':'+role
             if not db.execute("""SELECT 1 FROM jobs WHERE job_id=? AND source_platform='machine_model'
                     AND job_type='machine_translation_node' AND state='completed' AND stage='model_receipts_verified'
-                    AND source_id IN (?,?,?,?) AND policy_version=?""",
-                    (selected,base,base+':revision-1',base+':v8',base+':v8:revision-1',row['policy_version'])).fetchone():
+                    AND source_id IN (?,?,?,?,?) AND policy_version=?""",
+                    (selected,base,base+':revision-1',base+':v8',base+':v8:revision-1',base+':v9',row['policy_version'])).fetchone():
                 return False
         receipt=db.execute("""SELECT p.platform,p.state,p.external_id,p.external_url FROM publications p
             JOIN jobs j ON j.job_id=p.job_id WHERE j.job_id=? AND p.source_platform='x' AND j.source_id=p.source_id
@@ -768,7 +768,7 @@ def collect_snapshot(root, database, *, now=None, backup=None, active_tweet_poli
         if latest_periodic:
             ids=list(latest_periodic.values())
             records += [dict(r) for r in db.execute('SELECT '+fields+' FROM jobs WHERE job_id IN ('+','.join('?'*len(ids))+')',ids)]
-        records += [dict(r) for r in db.execute('SELECT '+fields+""" FROM jobs WHERE queue='tweet' AND (policy_version=? OR (job_type='tweet_process' AND policy_version GLOB ? AND (updated_at>=? OR state='publish_unknown')))
+        records += [dict(r) for r in db.execute('SELECT '+fields+""" FROM jobs WHERE queue='tweet' AND (policy_version=? OR (job_type IN ('tweet_process','x_official_cached_reparse_v1','x_official_media_ingest_v1') AND policy_version GLOB ? AND (updated_at>=? OR state='publish_unknown')))
             AND state IN ('failed','awaiting_review','auth_expired','publish_unknown','retry_scheduled','upload_pending')
             ORDER BY updated_at DESC LIMIT 75""",(active_tweet_policy,active_tweet_policy+':source-[1-9]*',now-86400))]
         if references:
@@ -776,7 +776,7 @@ def collect_snapshot(root, database, *, now=None, backup=None, active_tweet_poli
         records = list({r['job_id']: r for r in records}.values())
         def active_policy(row):
             return row['policy_version']==active_tweet_policy or (
-                row['job_type']=='tweet_process' and row['source_platform']=='x' and
+                row['job_type'] in ('tweet_process','x_official_cached_reparse_v1','x_official_media_ingest_v1') and row['source_platform']=='x' and
                 re.fullmatch(re.escape(active_tweet_policy)+r':source-[1-9][0-9]{0,3}',row['policy_version'] or '') and
                 (row['updated_at']>=now-86400 or row['state']=='publish_unknown'))
         def priority(row):
@@ -801,6 +801,13 @@ def collect_snapshot(root, database, *, now=None, backup=None, active_tweet_poli
             historical = '_history_' in row['job_type'] or row['job_type'] == 'video_process'
             current = (row['job_id'] in references or (latest_periodic.get(row['job_type']) == row['job_id']
                 if row['job_type'] in PERIODIC else row['queue'] != 'video' and active_policy(row)))
+            if (current and row['job_type'] in ('x_official_cached_reparse_v1','x_official_media_ingest_v1')
+                    and row['source_platform']=='x' and row['state']=='failed'):
+                # A bound downstream job takes over alert ownership for this source.
+                historical = row['updated_at'] < now-86400 or bool(db.execute(
+                    """SELECT 1 FROM jobs WHERE queue='tweet' AND source_platform='x'
+                       AND source_id=? AND policy_version=? AND job_type='tweet_process' LIMIT 1""",
+                    (row['source_id'],row['policy_version'])).fetchone())
             current = bool(current and not historical)
             item = {k: row[k] for k in FIELDS.split(',') if k != 'policy_version'}
             for key in ('source_platform','source_id','job_type','queue','state','stage','external_publish_id'): item[key] = token(item[key])

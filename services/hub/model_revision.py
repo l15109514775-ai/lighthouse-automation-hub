@@ -37,7 +37,7 @@ def _node(store,job,parent_job_id,role,source,*,revised):
         # that meaning does not grant publication. API nodes additionally bind
         # their new policy to the API parent and cannot borrow a v2 correction.
         parent_policy=parent['policy_version'].split(':',1)[0]
-        if role not in (('post','parent','quote') if parent_policy=='machine-tweet-v4-api-relations' else ('post','parent')):_invalid()
+        if role not in (('post','parent','quote','quote_origin') if parent_policy=='machine-tweet-v4-api-relations' else ('post','parent')):_invalid()
         expected_policy=parent_policy if parent_policy in ('machine-tweet-v3-api','machine-tweet-v4-api-relations') else POLICY
         suffix=':revision-1' if revised else ''
         if (not job or job['source_platform']!='machine_model' or job['job_type']!='machine_translation_node' or

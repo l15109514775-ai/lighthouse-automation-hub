@@ -38,7 +38,7 @@ class OfficialSourceReparse:
 
     def _source(self,payload,*,fresh=False):
         r=payload['rejection'];refs=r['receipt_refs'];ids=[refs['user_call_id'],refs['timeline_call_id'],*refs['detail_call_ids']]
-        if (set(refs)!={'user_call_id','timeline_call_id','detail_call_ids'} or len(refs['detail_call_ids'])>2 or
+        if (set(refs)!={'user_call_id','timeline_call_id','detail_call_ids'} or len(refs['detail_call_ids'])>3 or
                 len(ids)!=len(set(ids)) or any(str(uuid.UUID(i))!=i for i in ids)):fail('X_REPARSE_RECEIPTS_INVALID')
         receipts=SourceReceipts(self.settings,self.store);rows={i:receipts._receipt(i) for i in ids};bodies={i:receipts._body(row) for i,row in rows.items()}
         if any(row['method']!='GET' or row['host']!='api.x.com' for row in rows.values()):fail('X_REPARSE_RECEIPTS_INVALID')

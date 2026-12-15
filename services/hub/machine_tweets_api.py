@@ -61,12 +61,14 @@ class MachineTweetsAPI(MachineTweetsV2):
         for node in source['nodes']:
             expected=native_context_card_notice(node['source']['post'])
             if expected is not None:
-                if node['role'] not in ('parent','quote') or node['source'].get('native_card_context')!=expected:
+                if node['role'] not in ('parent','quote','quote_origin') or node['source'].get('native_card_context')!=expected:
                     raise HubError('MACHINE_NATIVE_CONTEXT_CARD_NOTICE_REQUIRED')
                 native=True
             elif 'native_card_context' in node['source']:
                 raise HubError('MACHINE_NATIVE_CONTEXT_CARD_NOTICE_REQUIRED')
         if native:text+='\n引用节点展示API提供的原帖文字；API未提供原帖卡片内容，译图未包含该卡片。'
+        if any(n['role']=='quote_origin' and n['source'].get('animated_context') for n in source['nodes']):
+            text+='\n画师静态图已附。更早的动图原帖只展示文字翻译，未收录动图。'
         return text
 
     def _relation_caption(self,prepared,source):
@@ -79,33 +81,34 @@ class MachineTweetsAPI(MachineTweetsV2):
 
 
 def official_reference_graph(source):
-    """One-hop typed graph, independently bound to every complete source node."""
+    """Recheck the exact typed edges and every supplied node before rendering."""
     try:
         nodes=source['nodes'];primary=nodes[0]['source'];context=primary['reference_context']
-        if (nodes[0]['role']!='post' or context['version']!='x-official-reference-context-v2' or
-                context['human_review'] is not False or context['expansion']!={'max_depth':1,'complete':True,'unexpanded_relations':[]}):
-            raise ValueError()
         relations=context['relations'];refs=primary['post'].get('referenced_tweets',[])
-        if not isinstance(relations,list) or len(relations)>2:raise ValueError()
-        byrole={};types=[]
-        for relation in relations:
-            role={'replied_to':'parent','quoted':'quote'}.get(relation['type'])
-            target=relation['source']
-            if (role is None or relation['role']!=role or role in byrole or
-                    relation['post_id']!=target['post']['id'] or relation['post_id']==primary['post']['id'] or
-                    target['post'].get('referenced_tweets',[])):
-                raise ValueError()
-            byrole[role]=relation;types.append(relation['type'])
-        expected='reply_quote' if len(byrole)==2 else 'reply' if 'parent' in byrole else 'quote' if 'quote' in byrole else 'original'
-        if (context['relationship_type']!=expected or len(refs)!=len(relations) or
-                sorted((r['type'],r['id']) for r in refs)!=sorted((r['type'],r['post_id']) for r in relations) or
-                len({r['post_id'] for r in relations})!=len(relations) or
-                [n['role'] for n in nodes]!=['post',*(r for r in ('parent','quote') if r in byrole)]):
-            raise ValueError()
+        direct={'replied_to':'parent','quoted':'quote'}
+        expected={direct[ref['type']]:ref['id'] for ref in refs}
+        if len(expected)!=len(refs) or not isinstance(relations,list):raise ValueError()
+        kind='reply_quote' if len(expected)==2 else 'reply' if 'parent' in expected else 'quote' if expected else 'original'
+        byrole={r['role']:r for r in relations}
+        for role,relation in byrole.items():
+            target=relation['source']['post']
+            if (relation['post_id']!=target['id'] or
+                    relation['type']!=('replied_to' if role=='parent' else 'quoted')):raise ValueError()
+            nested=target.get('referenced_tweets',[])
+            if nested:
+                if role!='quote' or len(nested)!=1 or nested[0]['type']!='quoted':raise ValueError()
+                expected['quote_origin']=nested[0]['id']
+        roles=[role for role in ('parent','quote','quote_origin') if role in expected]
+        depth=2 if 'quote_origin' in expected else 1
+        if (context['version']!='x-official-reference-context-v2' or context['human_review'] is not False or
+                context['expansion']!={'max_depth':depth,'complete':True,'unexpanded_relations':[]} or
+                context['relationship_type']!=kind or len(set(expected.values())|{primary['post']['id']})!=len(expected)+1 or
+                [r['role'] for r in relations]!=roles or [n['role'] for n in nodes]!=['post',*roles]):raise ValueError()
         for node in nodes[1:]:
-            if node['source']!=byrole[node['role']]['source']:raise ValueError()
+            role=node['role']
+            if byrole[role]['post_id']!=expected[role] or node['source']!=byrole[role]['source']:raise ValueError()
         return context
-    except (KeyError,ValueError,TypeError,IndexError):
+    except (KeyError,ValueError,TypeError,IndexError,AttributeError):
         raise HubError('MACHINE_OFFICIAL_REFERENCE_GRAPH_INVALID') from None
 
 
@@ -117,7 +120,7 @@ class MachineTweetsAPIReference(MachineTweetsAPI):
     model_contract_version='model-text-contract-v7'
     policy_filename='machine-tweet-policy-api-relations-v1.json'
     content_scope=REFERENCE_SCOPE
-    node_roles=('post','parent','quote')
+    node_roles=('post','parent','quote','quote_origin')
     render_folder='machine-api-relations-v2'
     render_script='render_machine_official_relations.mjs'
     render_source_version='machine-render-source-evidence-api-v2'
@@ -130,13 +133,13 @@ class MachineTweetsAPIReference(MachineTweetsAPI):
         proof,quality=super()._model_proof(parent,node,entry)
         child=self._node_job(parent,node,entry)
         rows=[self.store.query('SELECT contract_version FROM model_call_receipts WHERE request_key=?',(key,)) for key in proof['request_keys']]
-        if (child['result'].get('translation_contract_version')!=self.model_contract_version or len(rows)!=2 or
-                any(len(r)!=1 or r[0]['contract_version']!=self.model_contract_version for r in rows)):
+        if (child['result'].get('translation_contract_version') not in (self.model_contract_version,'model-text-contract-v9') or len(rows)!=2 or
+                any(len(r)!=1 or r[0]['contract_version']!=child['result']['translation_contract_version'] for r in rows)):
             raise HubError('MACHINE_REFERENCE_MODEL_CONTRACT_REQUIRED')
         return proof,quality
 
-    def _render_model_metadata(self):
-        return {'contract_version':self.model_contract_version}
+    def _render_model_metadata(self,child=None):
+        return {'contract_version':child['result']['translation_contract_version'] if child else self.model_contract_version}
 
     def source(self,job,*,require_fresh=True):
         from .source_receipts import SourceReceipts
@@ -151,7 +154,7 @@ class MachineTweetsAPIReference(MachineTweetsAPI):
 
     def _render_field(self,role):
         if role not in self.node_roles:raise HubError('MACHINE_V2_NODE_ROLE_INVALID')
-        return {'post':'post','parent':'post.parent','quote':'post.quoted'}[role]
+        return {'post':'post','parent':'post.parent','quote':'post.quoted','quote_origin':'post.quoted.origin'}[role]
 
     def _render_input(self,prepared,source):
         from copy import deepcopy
@@ -162,7 +165,7 @@ class MachineTweetsAPIReference(MachineTweetsAPI):
         post['sourceQuote']='present' if any(r['role']=='quote' for r in context['relations']) else 'none'
         post['relationship']={'type':context['relationship_type']}
         contexts={}
-        for role in ('parent','quote'):
+        for role in ('parent','quote','quote_origin'):
             if role in prepared:
                 contexts[role]=prepared[role];contexts[role]['quote']=None
                 contexts[role]['sourceQuote']='none';contexts[role]['relationship']={'type':'original'}

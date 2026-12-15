@@ -88,7 +88,7 @@ class XAPIDiscovery:
                     not_before=max(time.time()-policy['max_post_age_seconds'],policy['activation_at']-policy['max_post_age_seconds']),
                     since_id=cursor[0]['value'] if cursor else None,
                     known_ids=list(set([row['source_id'] for row in known]+self.capture_queue.known_ids())),author_cache=self.receipts.cached_author(handle),record_consumer=admit,
-                    rejection_consumer=reject,
+                    rejection_consumer=reject,expand_quote=True,
                     **({'initial_pagination_token':previous['continuation_token']} if previous.get('continuation_token') else {}),**source_options)
                 summary.update(posts_observed=len(response['observed_post_ids']),
                     skipped_posts=list(response['skipped_posts'])+admission_skips,rejected_posts=list(response['rejected_posts']),

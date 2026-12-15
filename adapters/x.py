@@ -108,7 +108,7 @@ def _post(value,captured_at,*,source_version=OFFICIAL_VERSION,reference_target=F
     attachments=result.get('attachments',{})
     _check(isinstance(attachments,dict) and not attachments.get('poll_ids') and not attachments.get('media_source_tweet_id'),'X_MEDIA_TYPE_UNSUPPORTED')
     keys=attachments.get('media_keys',[])
-    _check(isinstance(keys,list) and len(keys)<=4 and all(isinstance(k,str) and re.fullmatch(r'[A-Za-z0-9_]{1,100}',k) for k in keys) and len(set(keys))==len(keys),'X_MEDIA_KEYS_INVALID')
+    _check(isinstance(keys,list) and len(keys)<=(8 if source_version==OFFICIAL_RELATIONS_VERSION else 4) and all(isinstance(k,str) and re.fullmatch(r'[A-Za-z0-9_]{1,100}',k) for k in keys) and len(set(keys))==len(keys),'X_MEDIA_KEYS_INVALID')
     return result
 
 
@@ -204,7 +204,7 @@ def _build_official_relations(handle,post_id,user,timeline,details,refs,metadata
     _check(isinstance(timeline,dict) and not user.get('errors') and not timeline.get('errors') and
         isinstance(timeline.get('data',[]),list),'X_SOURCE_RESPONSE_ERRORS')
     _check(isinstance(refs,dict) and set(refs)=={'user_call_id','timeline_call_id','detail_call_ids'} and
-        isinstance(refs['detail_call_ids'],list) and len(refs['detail_call_ids'])<=2 and
+        isinstance(refs['detail_call_ids'],list) and len(refs['detail_call_ids'])<=3 and
         len(set(refs['detail_call_ids']))==len(refs['detail_call_ids']) and set(details)==set(refs['detail_call_ids']),
         'X_REFERENCE_RECEIPTS_INVALID')
     page_id=refs['timeline_call_id'];posts=[p for p in timeline.get('data',[]) if isinstance(p,dict) and p.get('id')==post_id]
@@ -216,18 +216,33 @@ def _build_official_relations(handle,post_id,user,timeline,details,refs,metadata
     for call_id,body in details.items():
         _check(isinstance(body,dict) and not body.get('errors') and isinstance(body.get('data'),dict),'X_REFERENCE_RESPONSE_INVALID')
         pid=body['data'].get('id')
-        _check(pid in expected_ids and pid not in found,'X_REFERENCE_IDENTITY_MISMATCH')
+        _check(_id(pid) and pid not in found,'X_REFERENCE_IDENTITY_MISMATCH')
         found[pid]=(call_id,body)
-    _check(set(found)==expected_ids,'X_REFERENCE_DETAIL_REQUIRED')
+    _check(not (expected_ids-set(found) and set(found)-expected_ids),'X_REFERENCE_IDENTITY_MISMATCH')
+    _check(expected_ids<=set(found),'X_REFERENCE_DETAIL_REQUIRED')
+    # One additional quoted original is supported. Never silently drop an edge.
+    nested_id=None
+    for edge in direct:
+        call,body=found[edge['id']]
+        child=_post(body['data'],metadata[call]['captured_at'],source_version=version,reference_target=True)
+        nested=child.get('referenced_tweets',[])
+        if nested:
+            _check(edge['type']=='quoted' and len(nested)==1 and nested[0]['type']=='quoted'
+                   and nested[0]['id'] not in expected_ids|{post_id} and nested[0]['id'] in found,
+                   'X_NESTED_REFERENCE_UNSUPPORTED')
+            nested_id=nested[0]['id']
+    _check(set(found)==expected_ids|({nested_id} if nested_id else set()),'X_REFERENCE_IDENTITY_MISMATCH')
     used=[refs['user_call_id'],page_id,*refs['detail_call_ids']]
     _check(len(used)==len(set(used)),'X_DUPLICATE_RECEIPT_REFERENCE')
     materials=materials or {};targets=[];unexpanded=[]
     # Stable role order does not discard the original API reference ordering.
-    for relationship in sorted(direct,key=lambda r:0 if r['type']=='replied_to' else 1):
-        role='parent' if relationship['type']=='replied_to' else 'quote'
+    edges=sorted(direct,key=lambda r:0 if r['type']=='replied_to' else 1)
+    if nested_id:edges.append({'type':'quoted','id':nested_id})
+    for relationship in edges:
+        role='quote_origin' if relationship['id']==nested_id else ('parent' if relationship['type']=='replied_to' else 'quote')
         call_id,body=found[relationship['id']]
         target=_post(body['data'],metadata[call_id]['captured_at'],source_version=version,reference_target=True)
-        _check(not target.get('referenced_tweets'),'X_NESTED_REFERENCE_UNSUPPORTED')
+        _check(role=='quote' or not target.get('referenced_tweets'),'X_NESTED_REFERENCE_UNSUPPORTED')
         users=body.get('includes',{}).get('users',[])
         _check(isinstance(users,list),'X_REFERENCE_AUTHOR_MISSING')
         matches=[v for v in users if isinstance(v,dict) and v.get('id')==target['author_id']]
@@ -235,12 +250,24 @@ def _build_official_relations(handle,post_id,user,timeline,details,refs,metadata
         _check(len(matches)==1,'X_REFERENCE_AUTHOR_MISSING')
         target_author=_author(matches[0])
         targets.append({'role':role,'type':relationship['type'],'post':target,'author':target_author,'body':body,'call_id':call_id})
-        for nested in target.get('referenced_tweets',[]):
-            unexpanded.append({'source_post_id':target['id'],'type':nested['type'],'post_id':nested['id'],'reason':'depth_limit'})
+
     live=all(metadata[c]['transport_mode']=='default_tls' for c in used) and all(
         item.get('transport_mode')=='default_tls' for items in materials.values() for item in items)
     def source(p,a,body,call_id,role):
-        photos=_photos(p,body)
+        animated=None
+        if role=='quote_origin':
+            direct_quote=next(t for t in targets if t['role']=='quote')
+            media=body.get('includes',{}).get('media',[])
+            keys=p.get('attachments',{}).get('media_keys',[])
+            # Same artist's static quote remains fully evidenced. Only its
+            # second-hop animated origin may be identified as text-only.
+            if (direct_quote['author']['id']==a['id'] and direct_quote['post'].get('attachments',{}).get('media_keys')
+                    and isinstance(media,list) and len(media)==1 and isinstance(media[0],dict)
+                    and media[0].get('type')=='animated_gif' and keys==[media[0].get('media_key')]
+                    and all(type(media[0].get(k)) is int and 0<media[0][k]<=20000 for k in ('width','height'))):
+                animated={'version':'quoted-animation-text-v1','media_key':keys[0],
+                          'content_included':False,'human_review':False}
+        photos=[] if animated else _photos(p,body)
         selected={item['media_key']:deepcopy(next(m for m in body.get('includes',{}).get('media',[]) if m['media_key']==item['media_key'])) for item in photos}
         value={'post':p,'author':a,'media':selected,'references':[],'users':[],
             'url':f"https://x.com/{a['username']}/status/{p['id']}",'source_api':'x-v2-official',
@@ -249,6 +276,10 @@ def _build_official_relations(handle,post_id,user,timeline,details,refs,metadata
                 'official_api_receipt':live,'human_review':False},
             'official_source':{'version':version,'receipt_refs':deepcopy(refs),'local_media':deepcopy(materials.get(role,[])),
                 'pricing_source':deepcopy(PRICING_SOURCE)}}
+        if animated:
+            value['animated_context']=animated
+            value['source_media_count']=1
+            value['media']={animated['media_key']:deepcopy(media[0])}
         if role!='post' and native_context_card_notice(p) is not None:
             value['native_card_context']=native_context_card_notice(p)
         return value,photos
@@ -257,9 +288,9 @@ def _build_official_relations(handle,post_id,user,timeline,details,refs,metadata
         value,photos=source(target['post'],target['author'],target['body'],target['call_id'],target['role'])
         nodes.append({'role':target['role'],'source':value,'media':photos,'receipt_ids':list(used)})
         relations.append({'type':target['type'],'post_id':target['post']['id'],'role':target['role'],'source':deepcopy(value)})
-    relation_type='reply_quote' if len(relations)==2 else ('reply' if relations and relations[0]['type']=='replied_to' else 'quote' if relations else 'original')
+    relation_type='reply_quote' if len(direct)==2 else ('reply' if relations and relations[0]['type']=='replied_to' else 'quote' if relations else 'original')
     post_source['reference_context']={'version':'x-official-reference-context-v2','relationship_type':relation_type,
-        'relations':relations,'expansion':{'max_depth':1,'complete':not unexpanded,'unexpanded_relations':unexpanded},'human_review':False}
+        'relations':relations,'expansion':{'max_depth':2 if nested_id else 1,'complete':not unexpanded,'unexpanded_relations':unexpanded},'human_review':False}
     post_source['references']=[deepcopy(t['post']) for t in targets]
     post_source['users']=[deepcopy(t['author']) for t in targets]
     nodes.insert(0,{'role':'post','source':post_source,'media':post_photos,'receipt_ids':list(used)})
@@ -339,7 +370,7 @@ class XOfficial:
             params['pagination_token'] = next_token
         return {'posts':posts,'pages':pages,'post_receipts':post_receipts,'catchup_complete':False}
 
-    def latest_official(self,handle,*,job_id,recorder,not_before,since_id=None,known_ids=(),author_cache=None,source_version=OFFICIAL_VERSION,initial_pagination_token=None,record_consumer=None,rejection_consumer=None):
+    def latest_official(self,handle,*,job_id,recorder,not_before,since_id=None,known_ids=(),author_cache=None,source_version=OFFICIAL_VERSION,initial_pagination_token=None,record_consumer=None,rejection_consumer=None,expand_quote=False):
         _check(source_version in (OFFICIAL_VERSION,OFFICIAL_RELATIONS_VERSION),'X_OFFICIAL_SOURCE_VERSION_INVALID')
         _check(isinstance(handle,str) and re.fullmatch(r'[A-Za-z0-9_]{1,15}',handle),'INVALID_X_HANDLE')
         _check(isinstance(not_before,(int,float)) and not isinstance(not_before,bool) and math.isfinite(not_before) and
@@ -385,7 +416,9 @@ class XOfficial:
                         skipped.append({'post_id':pid,'reason':'outside_window'});continue
                     _check(parsed['author_id']==author['id'],'X_POST_IDENTITY_OR_TEXT_INVALID')
                     details={}
-                    for relationship in parsed.get('referenced_tweets',[]):
+                    pending=list(parsed.get('referenced_tweets',[]))
+                    direct_ids={edge['id'] for edge in pending}
+                    for relationship in pending:
                         parent_id=relationship['id']
                         if parent_id not in details_cache:
                             if source_version==OFFICIAL_RELATIONS_VERSION and len(details_cache)>=10:
@@ -401,6 +434,14 @@ class XOfficial:
                                 'expansions':'attachments.media_keys,author_id','media.fields':MEDIA_FIELDS,'user.fields':USER_FIELDS},.015)
                             details_cache[parent_id]=(detail_id,detail)
                         detail_id,detail=details_cache[parent_id];refs['detail_call_ids'].append(detail_id);details[detail_id]=detail
+                        if (expand_quote and source_version==OFFICIAL_RELATIONS_VERSION and
+                                relationship['type']=='quoted' and parent_id in direct_ids and
+                                isinstance(detail,dict) and not detail.get('errors') and isinstance(detail.get('data'),dict)
+                                and detail['data'].get('id')==parent_id):
+                            target=_post(detail['data'],metadata[detail_id]['captured_at'],source_version=source_version,reference_target=True)
+                            nested=target.get('referenced_tweets',[])
+                            if len(nested)==1 and nested[0]['type']=='quoted' and nested[0]['id'] not in direct_ids|{pid}:
+                                pending.append(nested[0])
                     record=build_official_record(handle,pid,user,body,details,refs,metadata,source_version=source_version)
                 except HubError as error:
                     if error.retryable or error.code not in CONTENT_REJECTIONS:raise

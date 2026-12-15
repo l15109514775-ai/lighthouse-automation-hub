@@ -17,8 +17,9 @@ await sharp({create:{width:120,height:80,channels:3,background:'#ccddee'}}).png(
 const info=async file=>({file,sha256:sha256(await fs.readFile(file))});
 const json=async(file,value)=>{await fs.writeFile(file,JSON.stringify(value,null,2));return info(file);};
 async function invoke(name,mixed,change=()=>{}){
- const dir=path.join(out,name);await fs.mkdir(dir);const roles=['post',...(mixed?['parent']:[]),'quote'];
- const fields={post:'post',parent:'post.parent',quote:'post.quoted'},ids={post:'9103',parent:'9101',quote:'9102'};
+ const dir=path.join(out,name);await fs.mkdir(dir);const animation=name==='animation-context',deep=name==='five-and-nested'||animation;
+ const roles=['post',...(mixed?['parent']:[]),'quote',...(deep?['quote_origin']:[])];
+ const fields={post:'post',parent:'post.parent',quote:'post.quoted',quote_origin:'post.quoted.origin'},ids={post:'9103',parent:'9101',quote:'9102',quote_origin:'9104'};
  const posts={},sources={},media={};
  for(const [index,role]of roles.entries()){
   const handle=role==='post'?'owned_post':'owned_'+role,id=ids[role],original='本文 '+role+' 23:40',translation='完整正文 '+role+' 23:40';
@@ -33,7 +34,20 @@ async function invoke(name,mixed,change=()=>{}){
   // only each directly replied-to/quoted target carries one complete photo.
   if(role==='post'){posts[role].media=[];posts[role].sourceMediaCount=0;media[role]=[];}
   const author={id:String(8100+index),name:posts[role].author.name,username:handle};
-  const refs=role!=='post'?[]:[{type:'quoted',id:ids.quote},...(mixed?[{type:'replied_to',id:ids.parent}]:[])];
+  if(deep&&role==='quote'){
+   for(let n=2;n<=5;n++){
+    media[role].push({...media[role][0],index:n,media_key:'owned-quote-'+n,source_url:'https://pbs.twimg.com/media/Owned_quote_'+n+'.png'});
+    posts[role].media.push({...posts[role].media[0]});
+   }
+   posts[role].sourceMediaCount=5;
+  }
+  const refs=deep&&role==='quote'?[{type:'quoted',id:ids.quote_origin}]:role!=='post'?[]:[{type:'quoted',id:ids.quote},...(mixed?[{type:'replied_to',id:ids.parent}]:[])];
+  if(animation&&role==='quote_origin'){
+   author.id=sources.quote.author.id;author.username=sources.quote.author.username;author.name=sources.quote.author.name;
+   posts[role].author.handle=author.username;posts[role].author.name=author.name;
+   posts[role].url='https://x.com/'+author.username+'/status/'+id;
+   posts[role].media=[];posts[role].sourceMediaCount=0;media[role]=[];
+  }
   const post={id,author_id:author.id,text:original,created_at:posts[role].publishedAt,referenced_tweets:refs,
    attachments:{media_keys:media[role].map(m=>m.media_key)},edit_history_tweet_ids:[id]};
   if(role==='post')delete post.attachments;
@@ -41,9 +55,15 @@ async function invoke(name,mixed,change=()=>{}){
    media:Object.fromEntries(media[role].map(m=>[m.media_key,{media_key:m.media_key,type:'photo',url:m.source_url,width:120,height:80}])),
    capture:{human_review:false,official_api_receipt:false},official_source:{local_media:media[role]}};
  }
+ if(animation){
+  const src=sources.quote_origin;
+  src.post.attachments={media_keys:['3_gif']};src.source_media_count=1;
+  src.media={'3_gif':{media_key:'3_gif',type:'animated_gif',width:1500,height:1500}};
+  src.animated_context={version:'quoted-animation-text-v1',media_key:'3_gif',content_included:false,human_review:false};
+ }
  const context={version:'x-official-reference-context-v2',relationship_type:mixed?'reply_quote':'quote',
   relations:roles.filter(r=>r!=='post').map(role=>({type:role==='parent'?'replied_to':'quoted',post_id:ids[role],role,source:sources[role]})),
-  expansion:{max_depth:1,complete:true,unexpanded_relations:[]},human_review:false};
+  expansion:{max_depth:deep?2:1,complete:true,unexpanded_relations:[]},human_review:false};
  sources.post.reference_context=context;
  const input={machineSchemaVersion:'official-reference-cards-v2',displayTimezone:'Asia/Shanghai',post:posts.post,
   contextPosts:Object.fromEntries(roles.filter(r=>r!=='post').map(r=>[r,posts[r]])),reference_context:context};
@@ -62,7 +82,7 @@ async function invoke(name,mixed,change=()=>{}){
    source_payload:sourcePayload,source_screenshot:null,media:media[role],provenance:[response,authority,...media[role].map(m=>({file:m.file,sha256:m.sha256}))]});
   const receipts=[];
   for(const phase of ['translation','quality'])receipts.push({phase,...await json(path.join(dir,role+'-'+phase+'.json'),{owned:true,phase,human_review:false})});
-  const modelRef=await json(path.join(dir,role+'-model-proof.json'),{version:'machine-render-model-evidence-api-v2',contract_version:'model-text-contract-v7',
+  const modelRef=await json(path.join(dir,role+'-model-proof.json'),{version:'machine-render-model-evidence-api-v2',contract_version:animation&&role==='quote_origin'?'model-text-contract-v9':'model-text-contract-v7',
    evidence_kind:'owned_fixture',human_review:false,post_id:p.id,source_evidence_sha256:sourceRef.sha256,translation_sha256:sha256(p.translation),receipts,
    assessment:{version:'model-receipt-v1',proof_integrity_passed:true,separate_requests_verified:true,qa_recommends_pass:true,human_review:false,
     source_sha256:sha256(stable(source)),translation_sha256:sha256(p.translation),call_ids:[crypto.randomUUID(),crypto.randomUUID()],
@@ -78,6 +98,22 @@ async function invoke(name,mixed,change=()=>{}){
  let result;try{result=await run(process.execPath,[path.join(repo,'adapters/render_machine_official_relations.mjs'),inputFile,path.join(dir,'rendered'),out,ticketFile],
   {cwd:repo,env:{...process.env,TEMP:out,TMP:out,TMPDIR:out},timeout:150000,maxBuffer:200000});}catch(e){result=e;}
  return {result,output:path.join(dir,'rendered/machine-render-api-v2-result.json'),roles,input};
+}
+if(process.env.TEST_EXTENDED_GRAPH==='1'){
+ const animated=await invoke('animation-context',true);
+ assert.equal(animated.result.code,undefined,animated.result.stderr);
+ const detail=JSON.parse(await fs.readFile(animated.output));
+ assert.equal(detail.layout.images.filter(i=>i.role==='media-image').length,6);
+ assert.equal(detail.reference_context.relations.at(-1).source.animated_context.content_included,false);
+ assert.equal(detail.layout.translations.length,4);
+ const full=await invoke('five-and-nested',true);
+ assert.equal(full.result.code,undefined,full.result.stderr);
+ const report=JSON.parse(await fs.readFile(full.output));
+ assert.deepEqual(report.layout.cards,['post','parent','quote','quote_origin']);
+ assert.equal(report.layout.images.filter(i=>i.role==='media-image').length,7);
+ assert.equal(report.layout.translations.length,4);
+ assert(Object.values(report.checks).every(x=>x===true));
+ assert.equal(report.machine_publishable,false);
 }
 const reports=[];
 for(const mixed of [false,true]){

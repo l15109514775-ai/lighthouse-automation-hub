@@ -32,7 +32,7 @@ def run_captured(tmp_path):
 def test_exact_share_editor_and_legacy_dialog_do_not_click_final_publish(scenario,tmp_path):
     if scenario=='captured_share_editor':
         assert run_captured(tmp_path)['status']=='repost_dialog_opened_no_send'
-    else:run_owned(scenario,tmp_path)
+    else:run_owned(scenario,False,tmp_path)
     path=next(tmp_path.glob('media/*/tweet-repost-check-v1/*/observation.json'))
     body=json.loads(path.read_bytes())
     assert body['actions']['submits']==body['functional_probe']['final_send_clicks']==0

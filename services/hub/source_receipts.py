@@ -146,7 +146,7 @@ class SourceReceipts:
             version=official['version']
             if (version not in (OFFICIAL_VERSION,OFFICIAL_RELATIONS_VERSION) or handle.lower() not in {s['x_handle'].lower() for s in self.settings.config['sources']} or
                     set(refs)!={'user_call_id','timeline_call_id','detail_call_ids'} or not isinstance(refs['detail_call_ids'],list) or
-                    len(refs['detail_call_ids'])>(2 if version==OFFICIAL_RELATIONS_VERSION else 1)):raise ValueError()
+                    len(refs['detail_call_ids'])>(3 if version==OFFICIAL_RELATIONS_VERSION else 1)):raise ValueError()
             ids=[refs['user_call_id'],refs['timeline_call_id'],*refs['detail_call_ids']]
             if len(ids)!=len(set(ids)) or any(str(uuid.UUID(v))!=v for v in ids):raise ValueError()
             rows={ident:self._receipt(ident) for ident in ids};bodies={ident:self._body(row) for ident,row in rows.items()}
@@ -171,8 +171,8 @@ class SourceReceipts:
             materials={'post':official.get('local_media',[])}
             if version==OFFICIAL_RELATIONS_VERSION:
                 relations=payload['reference_context']['relations']
-                if (not isinstance(relations,list) or len(relations)>2 or
-                        any(r.get('role') not in ('parent','quote') for r in relations) or
+                if (not isinstance(relations,list) or len(relations)>3 or
+                        any(r.get('role') not in ('parent','quote','quote_origin') for r in relations) or
                         len({r['role'] for r in relations})!=len(relations)):raise ValueError()
                 for relation in relations:materials[relation['role']]=relation['source']['official_source'].get('local_media',[])
             elif payload.get('reply_context'):materials['parent']=payload['reply_context']['parent_source']['official_source'].get('local_media',[])

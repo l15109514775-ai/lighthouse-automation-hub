@@ -90,9 +90,29 @@ class MachineTweetsV2(MachineTweets):
         """Immutable non-runnable node; a single fixed revision slot per role."""
         role=node['role'];source=node['source']
         if role not in self.node_roles:raise HubError('MACHINE_V2_NODE_ROLE_INVALID')
+        contract=self.model_contract_version
         suffix=':revision-1' if revision_context is not None else ''
+        if role=='quote_origin' and parent['result'].get('animation_correction_v9'):
+            if revision_context is not None:raise HubError('MODEL_REVISION_LIMIT_REACHED')
+            from .machine_tweets import active_backfill
+            grant=active_backfill(self.settings,parent)
+            basis=parent['result']['animation_correction_v9']
+            prior=self.store.get(basis) if isinstance(basis,str) else None
+            if (not grant or grant.get('job_id')!=parent['job_id'] or not prior or
+                    prior['state']!='failed' or prior['error_code']!='MACHINE_TRANSLATION_CHECK_FAILED' or
+                    prior['source_platform']!='machine_model' or prior['job_type']!='machine_translation_node' or
+                    prior['source_id'] not in (parent['job_id']+':quote_origin:revision-1',parent['job_id']+':quote_origin:v8:revision-1') or
+                    prior['payload']!=source or source.get('animated_context',{}).get('version')!='quoted-animation-text-v1'):
+                raise HubError('MODEL_ANIMATION_CORRECTION_SCOPE_INVALID')
+            validated_revision_context(self.store,prior)
+            proof=ModelReceipts(self.store).assess(prior,prior['result']['translation'])
+            if (not proof['proof_integrity_passed'] or not proof['live_transport_verified'] or
+                    not proof['separate_requests_verified'] or proof.get('qa_recommends_pass') is not False):
+                raise HubError('MODEL_ANIMATION_CORRECTION_SCOPE_INVALID')
+            contract='model-text-contract-v9'
+            suffix=':v9'
         source_id=parent['job_id']+':'+role+suffix;ident=str(uuid.uuid4());now=time.time()
-        result={'translation_contract_version':self.model_contract_version,'parent_job_id':parent['job_id'],
+        result={'translation_contract_version':contract,'parent_job_id':parent['job_id'],
             'role':role,'human_review':False}
         if revision_context is not None:
             result.update(translation_revision=revision_context)
@@ -114,6 +134,10 @@ class MachineTweetsV2(MachineTweets):
         index=entry.get('revision_index',0)
         if type(index) is not int or index not in (0,1):raise HubError('MODEL_REVISION_LIMIT_REACHED')
         child=self.store.get(entry['job_id']);suffix=':revision-1' if index else ''
+        if child and child['result'].get('translation_contract_version')=='model-text-contract-v9':
+            if (index or node['role']!='quote_origin' or not parent['result'].get('animation_correction_v9')
+                    or not node['source'].get('animated_context')):raise HubError('MACHINE_V2_MODEL_INPUT_CHANGED')
+            suffix=':v9'
         if (not child or child['source_platform']!='machine_model' or child['job_type']!='machine_translation_node' or
             child['source_id']!=parent['job_id']+':'+node['role']+suffix or child['payload']!=node['source'] or
             child['policy_version']!=self.version or child['result'].get('parent_job_id')!=parent['job_id'] or
@@ -199,7 +223,8 @@ class MachineTweetsV2(MachineTweets):
             except HubError as exc:
                 self.record_model_rejection(parent,node,entry,exc.code)
                 proof=ModelReceipts(self.store).assess(self.store.get(child['job_id']),entry['translation'])
-                if (index or not proof['proof_integrity_passed'] or not proof['live_transport_verified'] or
+                if (index or child['result'].get('translation_contract_version')=='model-text-contract-v9'
+                        or not proof['proof_integrity_passed'] or not proof['live_transport_verified'] or
                     not proof['separate_requests_verified'] or proof.get('qa_recommends_pass') is not False or
                     qa.get('passed') is not False or not qa.get('issues')):raise
                 guard()
@@ -286,7 +311,7 @@ class MachineTweetsV2(MachineTweets):
     def _relation_caption(self,prepared,source):
         return '\n附原推及主播回复。' if 'parent' in prepared else ''
 
-    def _render_model_metadata(self):
+    def _render_model_metadata(self,child=None):
         return {}
 
     def render_evidence(self,job,source,entries):
@@ -322,7 +347,7 @@ class MachineTweetsV2(MachineTweets):
                 model_ref=self._write(attempt/(role+'-model-proof.json'),{'version':self.render_model_version,
                     'evidence_kind':'server_receipt','human_review':False,'post_id':item['id'],
                     'source_evidence_sha256':source_ref['sha256'],'translation_sha256':hashlib.sha256(item['translation'].encode()).hexdigest(),
-                    'assessment':proof,'receipts':receipts,**self._render_model_metadata()})
+                    'assessment':proof,'receipts':receipts,**self._render_model_metadata(self.store.get(entry["job_id"]))})
                 ticket_nodes.append({'field':self._render_field(role),'post_id':item['id'],
                     'original_text_sha256':hashlib.sha256(item['originalText'].encode()).hexdigest(),
                     'translation_sha256':hashlib.sha256(item['translation'].encode()).hexdigest(),

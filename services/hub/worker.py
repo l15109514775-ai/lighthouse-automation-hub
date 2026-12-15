@@ -155,6 +155,11 @@ class Worker:
                         else:
                             state = 'failed'
                         delay = max(exc.retry_after, min(3600, 15 * 2 ** (job['attempts'] - 1)) + random.random() * 5)
+                        # Save the final existing attempt for a provider outage.
+                        # Never extend a publish job or create an extra retry.
+                        if (state == 'retry_scheduled' and job['job_type'] == 'tweet_process'
+                                and exc.code == 'API_SERVER_ERROR' and job['attempts'] == cfg['max_attempts'] - 1):
+                            delay = max(delay, 600)
                         self.store.finish(job, state, code=exc.code, delay=delay)
                 except Exception as exc:
                     # Exception strings can contain keys, provider bodies or signed URLs.
