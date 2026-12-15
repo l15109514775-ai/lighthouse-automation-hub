@@ -469,7 +469,13 @@ def current_incidents(body):
     jobs={j['job_id']:j for j in body['jobs']}
     def add(scope, category, code, disposition, severity, **evidence):
         summary,action=GUIDANCE[category]
-        if scope=='rss_candidate' and code in RSS_HOLDS:
+        if scope=='rss_candidate' and code=='YOUTUBE_RSS_ANONYMOUS_RECHECK_PENDING':
+            summary='播放器状态暂时不明，已安排一次延时匿名复查。'
+            action='等待下一次到期扫描，不要手动重复提交。'
+        elif scope=='rss_candidate' and code=='YOUTUBE_RSS_ANONYMOUS_RECHECK_RUNNING':
+            summary='已领取唯一一次匿名复查，尚未确认结果。'
+            action='如进程中断，下一次到期扫描会转入待核对，不再请求。'
+        elif scope=='rss_candidate' and code in RSS_HOLDS:
             summary=RSS_HOLDS[code]+' 这条记录只挂起当前视频。'
             action='核实该视频的公开状态。其他录播能否采集请查看全局采集状态。'
         elif scope=='rss_candidate' and code=='YOUTUBE_PLAYER_CHALLENGE':
@@ -504,8 +510,11 @@ def current_incidents(body):
             reason=category_for(code)
             if reason=='unknown':
                 reason='review' if blocked else 'readiness'
+            disposition='scheduled_recheck' if candidate['next_check_at'] else 'schedule_unconfirmed'
+            if state=='retry' and code=='YOUTUBE_RSS_ANONYMOUS_RECHECK_RUNNING':
+                disposition='observe'
             add('rss_candidate',reason,code or 'RSS_'+state.upper(),
-                'operator_review' if blocked else 'scheduled_recheck' if candidate['next_check_at'] else 'schedule_unconfirmed',
+                'operator_review' if blocked else disposition,
                 'blocked' if blocked else 'waiting',source_id=candidate['source_id'],state=state,
                 job_id=candidate['job_id'],last_evidence_at=candidate['last_evidence_at'],
                 next_check_at=candidate['next_check_at'] if not blocked else None)

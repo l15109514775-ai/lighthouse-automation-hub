@@ -54,21 +54,25 @@ def simulate(monkeypatch,*responses):
     ('ERROR','opaque server message','PLAYER_UNKNOWN'),
     ('UNTRUSTED','opaque server message','PLAYER_UNKNOWN'),
 ])
-def test_local_hold_keeps_next_candidate_and_does_not_repeat(feed,monkeypatch,status,reason,code):
+def test_local_decision_keeps_next_candidate_and_does_not_immediately_repeat(feed,monkeypatch,status,reason,code):
     store,items=feed
     secret='diagnostic-marker-should-never-be-stored'
     calls=simulate(monkeypatch,dict(status=status,reason=reason,messages=[secret]),
                    dict(status='LOGIN_REQUIRED',reason='Please sign in to continue.'))
-    assert discovery.collect(store,items,0)=={'held':1,'pending_dedicated':1}
+    delayed=(status=='ERROR' and code=='PLAYER_UNKNOWN')
+    decision='retry' if delayed else 'held'
+    assert discovery.collect(store,items,0)=={decision:1,'pending_dedicated':1}
     assert discovery.collect(store,items,0)=={}
     assert calls==['sample_0001','sample_0002']
     assert store.query('select paused from youtube_acquisition_access')==[{'paused':0}]
-    assert store.query("select error_code from replay_rss_candidates_v1 where state='held'")==[
-        {'error_code':'YOUTUBE_RSS_'+code}]
+    assert store.query("select error_code from replay_rss_candidates_v1 where state=?",(decision,))==[
+        {'error_code':discovery.RECHECK_PENDING if delayed else 'YOUTUBE_RSS_'+code}]
     assert store.query("select source_id from jobs where job_type='rss_track_check_v2'")==[
         {'source_id':'sample_0002:dedicated'}]
     audit=store.query("select outcome from audit where action='rss_watch_decision_v1' order by seq")
     assert len(audit)==2
+    assert json.loads(audit[0]['outcome'])['code']=='YOUTUBE_RSS_'+code
+    assert json.loads(audit[0]['outcome'])['decision']==decision
     if status=='UNTRUSTED':assert status not in str(audit)
     assert secret not in str(audit) and secret not in str(store.query('select data from events'))
     assert all(json.loads(r['outcome'])['scope']=='candidate' for r in audit)
@@ -103,3 +107,24 @@ def test_upcoming_does_not_block_or_charge(feed,monkeypatch):
     assert discovery.collect(store,items,0)=={'upcoming':1,'held':1}
     assert len(calls)==2 and not store.query('select * from jobs')
     assert store.query('select paused from youtube_acquisition_access')==[{'paused':0}]
+
+
+def test_held_feed_revision_never_reopens_or_contacts_player(feed,monkeypatch):
+    store,items=feed
+    items['videos']=items['videos'][:1]
+    item=items['videos'][0]
+    item.update(title='Live',url='https://www.youtube.com/watch?v='+item['video_id'],
+                state='unknown',source_api='youtube-official-atom')
+    calls=simulate(monkeypatch,dict(status='LOGIN_REQUIRED',reason='Ambiguous'))
+    assert discovery.collect(store,items,0)=={'held':1}
+    old=store.query('select * from replay_rss_candidates_v1')[0]
+    item.update(title='Replay',published_at=datetime.fromtimestamp(time.time()-100,timezone.utc).isoformat())
+    items['feed_sha256']='f'*64
+    assert discovery.collect(store,items,0)==discovery.collect(store,items,0)=={}
+    current=store.query('select * from replay_rss_candidates_v1')[0]
+    assert (current['state'],current['error_code'],current['next_check'])==(
+        'held',old['error_code'],old['next_check'])
+    assert json.loads(current['entry'])==item and current['feed_sha']==items['feed_sha256']
+    assert calls==[item['video_id']] and not store.query('select * from jobs')
+    records=store.query("select outcome from audit where action='rss_held_entry_updated_v1'")
+    assert len(records)==1 and json.loads(records[0]['outcome'])['previous']==json.loads(old['entry'])

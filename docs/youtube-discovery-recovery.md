@@ -8,7 +8,9 @@ The system worker requires the shared `services.hub.youtube_access` module to ob
 
 An upcoming or still-live entry stays in `replay_rss_candidates_v1` until a later observation.
 For an ended public replay, the acquisition worker checks a short range from each selected audio and video track.
-An ordinary sign-in request or incomplete public details can schedule one attempt with the pinned dedicated profile.
+An ordinary sign-in request or incomplete public details can schedule one attempt with the pinned dedicated profile in the original flow.
+Candidates on the [delayed anonymous recheck path](rss-watch-scope.md) stay public-only, including during track verification.
+Existing held entries remain held. A successful feed refresh does not verify a previously held video.
 Each access mode has a unique job and a durable reservation made before the first request. An interrupted reservation requires review.
 Only a verified pair of HTTP 206 receipts and matching channel, video, visibility and end-time evidence can admit the source to FIFO.
 An access restriction or rate limit stops acquisition for review. The worker retains the original evidence and performs no automatic account rotation.

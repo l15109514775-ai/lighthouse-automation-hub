@@ -116,16 +116,36 @@ ITEM_FAILURES = frozenset(('YOUTUBE_RSS_ITEM_PRIVATE','YOUTUBE_RSS_ITEM_MEMBERS_
                            'YOUTUBE_RSS_NOT_PUBLIC'))
 
 
+def _player_text(play):
+    messages=play.get('messages') or []
+    if not isinstance(messages,list):
+        messages=[messages]
+    text=' '.join(str(item) for item in [play.get('reason',''),*messages,play.get('errorScreen') or ''])
+    return ' '.join(text.casefold().replace('’',"'").split())
+
+
+def _anonymous_recheck_allowed(play):
+    """Check the original status before normalization. UNKNOWN can also be a redaction."""
+    if play.get('status') not in ('ERROR','UNKNOWN'):
+        return False
+    text=' '.join(_player_text(play).replace('_',' ').replace('-',' ').split())
+    return not any(marker in text for marker in (
+        'sign in','signed in','signin','log in','logged in','login','auth','permission','account',
+        'access','forbidden','denied','restrict','blocked','verify','verification','consent',
+        'confirm','member','age check','country','region','paid','purchase','paywall','subscriber',
+        'captcha','challenge','rate limit','security check','automated','human check','unusual traffic',
+        'robot','not a bot','401','403','429','登录','登入','登錄','权限','權限','验证','驗證',
+        '确认','確認','限制','受限','会员','會員','年齢','年龄','年齡','机器人','機器人',
+        'ログイン','認証','権限','制限','ロボット',
+    ))
+
+
 def player_decision(play):
     """Classify without returning page text. Never switch identities on ambiguous prompts."""
     if not isinstance(play,dict):
         return 'YOUTUBE_RSS_PLAYER_UNKNOWN'
     status=play.get('status')
-    messages=play.get('messages') or []
-    if not isinstance(messages,list):
-        messages=[messages]
-    text=' '.join(str(item) for item in [play.get('reason',''),*messages,play.get('errorScreen') or ''])
-    text=' '.join(text.casefold().replace('’',"'").split())
+    text=_player_text(play)
     def contains(*phrases):
         return any(phrase in text for phrase in phrases)
     if contains('captcha','not a bot','robot','bot check','verify you are human','verify that you are human',
@@ -190,6 +210,8 @@ def observe(atom,feed_sha,*,session_headers=None):
         if status!='OK':
             error=HubError(player_decision(data['playabilityStatus']),review=True)
             error.player_status=status if isinstance(status,str) and status in PLAYER_STATES else 'UNKNOWN'
+            if error.code=='YOUTUBE_RSS_PLAYER_UNKNOWN':
+                error.anonymous_recheck_allowed=_anonymous_recheck_allowed(data['playabilityStatus'])
             raise error
         v=data['videoDetails']
         m=data['microformat']['playerMicroformatRenderer']

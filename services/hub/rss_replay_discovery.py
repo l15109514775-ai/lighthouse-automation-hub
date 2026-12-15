@@ -4,7 +4,7 @@ import uuid
 import json
 import time
 
-from adapters.youtube_rss_replay import CHISE, SOURCE, instant, observe, gate_code, PLAYER_STATES
+from adapters.youtube_rss_replay import CHISE, SOURCE, instant, observe, gate_code, PLAYER_STATES, trusted
 from .db import encode
 from .errors import HubError
 
@@ -13,6 +13,12 @@ PROCESSING_CODES = frozenset({
     'YOUTUBE_RSS_PUBLICATION_TIME_CHANGED', 'YOUTUBE_RSS_DURATION_UNCONFIRMED',
 })
 WAITING = ('pending','waiting_for_end','upcoming','retry','waiting_for_processing')
+UNKNOWN = 'YOUTUBE_RSS_PLAYER_UNKNOWN'
+RECHECK_DELAY = 1800
+RECHECK_PENDING = 'YOUTUBE_RSS_ANONYMOUS_RECHECK_PENDING'
+RECHECK_RUNNING = 'YOUTUBE_RSS_ANONYMOUS_RECHECK_RUNNING'
+RECHECK_SCHEDULED = 'rss_anonymous_recheck_scheduled_v1'
+RECHECK_STARTED = 'rss_anonymous_recheck_started_v1'
 
 
 def record(db, ident, action, data):
@@ -20,9 +26,54 @@ def record(db, ident, action, data):
                (time.time(),'worker:rss',action,ident,encode(data)))
 
 
+def anonymous_only(db, ident):
+    # One allowance per source, independent of feed changes or worker restarts.
+    return db.execute("SELECT 1 FROM audit WHERE target=? AND action IN (?,?) LIMIT 1",
+                      (ident,RECHECK_SCHEDULED,RECHECK_STARTED)).fetchone() is not None
+
+
+def _claim_recheck(store, candidate, qualified):
+    """Commit before network I/O. A lost response must never trigger a second request."""
+    ident=candidate['video_id']
+    with store.transaction() as db:
+        now=time.time()
+        current=db.execute('SELECT * FROM replay_rss_candidates_v1 WHERE video_id=?',(ident,)).fetchone()
+        if not current or dict(current)!=candidate or current['next_check']>now:
+            return None
+        if qualified and db.execute('SELECT paused FROM youtube_acquisition_access WHERE singleton=1').fetchone()[0]:
+            return None
+        reason=None
+        if not qualified:
+            reason='RSS_RECHECK_POLICY_CHANGED'
+        elif candidate['error_code']==RECHECK_RUNNING or db.execute(
+                'SELECT 1 FROM audit WHERE target=? AND action=? LIMIT 1',(ident,RECHECK_STARTED)).fetchone():
+            reason='RSS_RECHECK_INTERRUPTED_REVIEW'
+        elif not anonymous_only(db,ident):
+            reason='RSS_RECHECK_EVIDENCE_MISSING'
+        elif (db.execute('SELECT 1 FROM replay_fifo_v4 WHERE source_id=?',(ident,)).fetchone() or
+              db.execute("SELECT 1 FROM publications WHERE source_platform='youtube' AND source_id=?",(ident,)).fetchone() or
+              db.execute("SELECT 1 FROM source_tombstones WHERE source_platform='youtube' AND source_id=?",(ident,)).fetchone()):
+            reason='RSS_RECHECK_SOURCE_CONFLICT'
+        if reason:
+            db.execute("UPDATE replay_rss_candidates_v1 SET state='held',error_code=? WHERE video_id=?",
+                       (reason,ident))
+            record(db,ident,'rss_anonymous_recheck_stopped_v1',{'code':reason})
+            return reason
+        # This deadline only detects an interrupted check. It never renews a permit.
+        candidate.update(error_code=RECHECK_RUNNING,next_check=now+300)
+        db.execute('UPDATE replay_rss_candidates_v1 SET error_code=?,next_check=? WHERE video_id=?',
+                   (RECHECK_RUNNING,candidate['next_check'],ident))
+        record(db,ident,RECHECK_STARTED,{'feed_sha':candidate['feed_sha']})
+        return RECHECK_RUNNING
+
+
 def refresh_entry(db, entry, feed_sha):
     ident=entry['video_id']
     row=db.execute('SELECT * FROM replay_rss_candidates_v1 WHERE video_id=?',(ident,)).fetchone()
+    if row and row['state']=='held' and row['error_code']==UNKNOWN:
+        from .rss_held_revision import refresh_held
+        refresh_held(db,entry,feed_sha)
+        return
     if not row or row['state'] not in WAITING:
         return
     previous=json.loads(row['entry'])
@@ -112,14 +163,26 @@ def collect(store, feed, since, *, max_attempts=4):
             counts['access_paused']=1
             break
         ident=candidate['video_id']
+        recheck=candidate['state']=='retry' and candidate['error_code'] in (RECHECK_PENDING,RECHECK_RUNNING)
+        if recheck:
+            claim=_claim_recheck(store,candidate,qualified)
+            if claim is None:
+                continue
+            if claim!=RECHECK_RUNNING:
+                store.event('review.required',{'source_id':ident,'code':claim},dedup_key='rss-watch:'+ident+':'+claim)
+                counts['held']=counts.get('held',0)+1
+                continue
         error=None
         player_status=None
+        eligible=False
         retry_after=None
         try:
             state,raw=observe(json.loads(candidate['entry']),candidate['feed_sha'])
         except HubError as exc:
             error=exc.code
             player_status=getattr(exc,'player_status',None)
+            eligible=(qualified and error==UNKNOWN and player_status in ('ERROR','UNKNOWN')
+                      and getattr(exc,'anonymous_recheck_allowed',False) is True)
             retry_after=exc.retry_after or None
             state='retry' if exc.retryable else 'held'
             raw=None
@@ -132,13 +195,29 @@ def collect(store, feed, since, *, max_attempts=4):
             gate.trip(restricted,None,retry_after=retry_after)
         with store.transaction() as db:
             current=db.execute('SELECT * FROM replay_rss_candidates_v1 WHERE video_id=?',(ident,)).fetchone()
-            if not current or any(current[k]!=candidate[k] for k in ('state','next_check','entry','feed_sha')):
+            if not current or dict(current)!=candidate:
                 continue
             delay=1800
+            public_only=recheck or anonymous_only(db,ident)
             if db.execute('SELECT 1 FROM replay_fifo_v4 WHERE source_id=?',(ident,)).fetchone():
                 state='already_registered'
             elif restricted:
                 state='held'
+            elif error==UNKNOWN:
+                if eligible and not public_only:
+                    state,error,delay='retry',RECHECK_PENDING,RECHECK_DELAY
+                    record(db,ident,RECHECK_SCHEDULED,{'delay':delay,'player_status':player_status,
+                                                       'feed_sha':candidate['feed_sha']})
+                else:
+                    state='held'
+            elif public_only and (error or not qualified):
+                # No general retry, credential fallback or legacy direct admission.
+                state,error='held',error or 'RSS_RECHECK_POLICY_CHANGED'
+            elif recheck and (state=='ended' or raw is not None) and (
+                    state!='ended' or not trusted(SOURCE,raw) or raw['id']!=ident or
+                    raw['source_evidence']['feed_sha256']!=candidate['feed_sha'] or
+                    raw['source_evidence']['atom']!=json.loads(candidate['entry'])):
+                state,error='held','RSS_RECHECK_EVIDENCE_INVALID'
             elif error in PROCESSING_CODES or state=='retry':
                 state,delay=wait_processing(db,ident,error)
             elif qualified and (raw or error in ('YOUTUBE_RSS_SIGN_IN_REQUIRED','YOUTUBE_RSS_PUBLIC_DETAILS_INCOMPLETE')):
@@ -146,10 +225,12 @@ def collect(store, feed, since, *, max_attempts=4):
                 error='RSS_CHECK_ALREADY_CONSUMED' if state=='held' else None
             elif raw:
                 admit(db,ident,raw)
-            if watch_error:
+            if watch_error or recheck:
                 status=player_status if isinstance(player_status,str) and player_status in PLAYER_STATES else 'UNKNOWN' if player_status else None
-                record(db,ident,'rss_watch_decision_v1',dict(stage='anonymous_watch',player_status=status,
-                    code=watch_error,decision=state,
+                if recheck and state=='pending_public':
+                    status='OK'
+                record(db,ident,'rss_watch_decision_v1',dict(stage='anonymous_recheck' if recheck else 'anonymous_watch',player_status=status,
+                    code=watch_error or error,decision=state,
                     scope='acquisition' if restricted else 'candidate',gate=restricted,
                     feed_sha=candidate['feed_sha']))
             db.execute('UPDATE replay_rss_candidates_v1 SET state=?,next_check=?,error_code=? WHERE video_id=?',

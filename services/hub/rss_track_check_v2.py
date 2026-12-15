@@ -9,7 +9,7 @@ import time
 from adapters.youtube_rss_replay import CHISE, SOURCE, trusted
 from .db import encode
 from .errors import HubError
-from .rss_replay_discovery import admit, route_check, wait_processing, PROCESSING_CODES
+from .rss_replay_discovery import admit, anonymous_only, route_check, wait_processing, PROCESSING_CODES
 from .source_controls import source_paused
 from .youtube_access import AcquisitionAccess
 
@@ -142,7 +142,7 @@ def run(settings,store,job):
                        (time.time(),'worker:acquisition','rss_dual_track_admitted_v2',vid,encode(note)))
         elif mode=='public' and (error in ('YOUTUBE_RSS_SIGN_IN_REQUIRED','YOUTUBE_RSS_PUBLIC_DETAILS_INCOMPLETE')
                 or (error=='YOUTUBE_NATURAL_CODEC_METADATA_INCOMPLETE' and public_codec_gap(receipt,row,job))):
-            if (source_paused(settings.root,'youtube',CHISE) or
+            if (anonymous_only(db,vid) or source_paused(settings.root,'youtube',CHISE) or
                     db.execute('SELECT paused FROM youtube_acquisition_access WHERE singleton=1').fetchone()[0]):
                 state='held'
             else:

@@ -33,6 +33,18 @@ def enable(owned, monkeypatch):
     return db
 
 
+@pytest.mark.parametrize('suffix,disposition',[('PENDING','scheduled_recheck'),('RUNNING','observe')])
+def test_anonymous_recheck_is_waiting_not_an_operator_hold(owned,monkeypatch,suffix,disposition):
+    db=enable(owned,monkeypatch)
+    code='YOUTUBE_RSS_ANONYMOUS_RECHECK_'+suffix
+    db.execute('INSERT INTO replay_rss_candidates_v1 VALUES(?,?,?,?,?)',(SOURCE,'{}','retry',code,NOW+60))
+    raw=collect(owned)
+    assert raw['youtube_rss']['held_count']==0
+    item=next(i for i in reader.current_incidents(raw) if i['scope']=='rss_candidate')
+    assert (item['code'],item['disposition'],item['severity'])==(code,disposition,'waiting')
+    assert item['next_check_at']==NOW+60 and '匿名复查' in item['summary']
+
+
 def test_per_item_hold_does_not_describe_a_global_stop(owned,monkeypatch):
     db=enable(owned,monkeypatch)
     db.execute('INSERT INTO replay_rss_candidates_v1 VALUES(?,?,?,?,?)',
