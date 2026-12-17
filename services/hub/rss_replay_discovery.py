@@ -83,6 +83,14 @@ def refresh_entry(db, entry, feed_sha):
     record(db,ident,'rss_entry_updated',{'previous':previous,'feed_sha':row['feed_sha'],'new_sha':feed_sha})
     db.execute('UPDATE replay_rss_candidates_v1 SET entry=?,feed_sha=? WHERE video_id=?',
                (encode(entry),feed_sha,ident))
+    # A new channel publication timestamp can signal that a stream ended.
+    # Do not wake an unchanged feed, an in-flight job or a held candidate.
+    if row['state']=='waiting_for_end' and login_first():
+        db.execute("UPDATE replay_rss_candidates_v1 SET next_check=0 WHERE video_id=?",(ident,))
+
+
+def login_first():
+    return os.getenv('HUB_RSS_LOGIN_FIRST')=='1'
 
 
 def wait_processing(db, ident, code):
@@ -108,9 +116,31 @@ def admit(db,ident,raw):
     if changed!=1:raise HubError('RSS_EXISTING_SOURCE_REQUIRES_RECONCILIATION',review=True)
 
 
-def route_check(db,ident,mode,now,*,max_attempts=4):
+def route_check(db,ident,mode,now,*,max_attempts=4,route=None):
+    if route is not None and (mode!='dedicated' or route not in ('login_first','owner_once')):
+        raise HubError('RSS_TRACK_SCOPE_CHANGED',review=True)
     if db.execute("SELECT 1 FROM publications WHERE source_platform='youtube' AND source_id=?",(ident,)).fetchone():
         return 'already_registered'
+    if route is not None:
+        if (anonymous_only(db,ident) or
+                db.execute('SELECT 1 FROM replay_fifo_v4 WHERE source_id=?',(ident,)).fetchone() or
+                db.execute("SELECT 1 FROM source_tombstones WHERE source_platform='youtube' AND source_id=?",(ident,)).fetchone() or
+                db.execute("SELECT 1 FROM youtube_videos WHERE video_id=? AND state='ended'",(ident,)).fetchone()):
+            return 'held'
+        prior=db.execute("""SELECT * FROM jobs WHERE job_type='rss_track_check_v2'
+            AND source_platform='maintenance' AND policy_version='replay-fifo-v4' AND source_id=?""",
+            (ident+':dedicated',)).fetchone()
+        if prior:
+            outcome=json.loads(prior['result'])
+            if (route!='login_first' or prior['state']!='completed' or prior['lease_owner'] or
+                    json.loads(prior['payload'])!={'mode':'dedicated','video_id':ident,'route':route} or
+                    outcome.get('candidate_state') not in ('waiting_for_end','waiting_for_processing') or
+                    outcome.get('error_code') not in PROCESSING_CODES or prior['attempts']>=max_attempts):
+                return 'held'
+            record(db,ident,'rss_login_check_due_v1',{'prior_code':outcome['error_code'],'attempts':prior['attempts']})
+            db.execute("""UPDATE jobs SET state='pending',stage='rss_recheck_due',error_code=NULL,
+                updated_at=?,next_run=? WHERE job_id=?""",(now,now,prior['job_id']))
+            return 'pending_dedicated'
     if mode=='public':
         prior=db.execute("""SELECT * FROM jobs WHERE job_type='rss_track_check_v2'
             AND source_platform='maintenance' AND policy_version='replay-fifo-v4' AND source_id=?""",
@@ -129,15 +159,42 @@ def route_check(db,ident,mode,now,*,max_attempts=4):
             return 'pending_public'
     job_id=str(uuid.uuid4())
     added=db.execute("INSERT OR IGNORE INTO jobs(job_id,source_platform,source_id,job_type,queue,state,created_at,updated_at,policy_version,payload) VALUES(?,'maintenance',?,'rss_track_check_v2','video','pending',?,?,'replay-fifo-v4',?)",
-               (job_id,ident+':'+mode,now,now,encode({'mode':mode,'video_id':ident}))).rowcount
+               (job_id,ident+':'+mode,now,now,encode({'mode':mode,'video_id':ident,**({'route':route} if route else {})}))).rowcount
     if not added:return 'held'
     return 'pending_'+mode
+
+
+def queue_login_check(store,candidate,max_attempts):
+    """Enqueue only. The acquisition worker alone owns the authenticated session."""
+    ident=candidate['video_id']
+    with store.transaction() as db:
+        now=time.time()
+        row=db.execute('SELECT * FROM replay_rss_candidates_v1 WHERE video_id=?',(ident,)).fetchone()
+        if not row or dict(row)!=candidate or row['state'] not in WAITING or row['next_check']>now:
+            return None
+        if db.execute('SELECT paused FROM youtube_acquisition_access WHERE singleton=1').fetchone()[0]:
+            return 'access_paused'
+        if (row['error_code'] in (RECHECK_PENDING,RECHECK_RUNNING) or anonymous_only(db,ident)):
+            state,code='held','RSS_RECHECK_POLICY_CHANGED'
+        elif db.execute('SELECT 1 FROM replay_fifo_v4 WHERE source_id=?',(ident,)).fetchone():
+            state,code='already_registered',None
+        else:
+            state=route_check(db,ident,'dedicated',now,max_attempts=max_attempts,route='login_first')
+            code='RSS_CHECK_ALREADY_CONSUMED' if state=='held' else None
+        db.execute('UPDATE replay_rss_candidates_v1 SET state=?,error_code=?,next_check=? WHERE video_id=?',
+                   (state,code,now+1800,ident))
+        record(db,ident,'rss_login_route_v1',{'decision':state,'code':code,'feed_sha':row['feed_sha']})
+    if code:
+        store.event('review.required',{'source_id':ident,'code':code},dedup_key='rss-watch:'+ident+':'+code)
+    return state
 
 
 def collect(store, feed, since, *, max_attempts=4):
     if feed['channel_id']!=CHISE:
         raise HubError('YOUTUBE_CHANNEL_IDENTITY_MISMATCH',review=True)
     qualified=os.getenv('HUB_RSS_TRACK_POLICY')=='chise-v2'
+    if login_first() and not qualified:
+        raise HubError('RSS_TRACK_SCOPE_CHANGED',review=True)
     if qualified and store.query('SELECT paused FROM youtube_acquisition_access WHERE singleton=1')[0]['paused']:
         return {'access_paused':1}
     now=time.time()
@@ -163,6 +220,11 @@ def collect(store, feed, since, *, max_attempts=4):
             counts['access_paused']=1
             break
         ident=candidate['video_id']
+        if login_first():
+            decision=queue_login_check(store,candidate,max_attempts)
+            if decision:counts[decision]=counts.get(decision,0)+1
+            if decision=='access_paused':break
+            continue
         recheck=candidate['state']=='retry' and candidate['error_code'] in (RECHECK_PENDING,RECHECK_RUNNING)
         if recheck:
             claim=_claim_recheck(store,candidate,qualified)

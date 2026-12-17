@@ -1,6 +1,10 @@
 # Official discovery recovery — 2026-11-10
 
-## Tokyo RSS fallback (2026-12-06)
+## Tokyo authenticated admission (2026-12-17)
+
+Keep the 30-minute Atom schedule. Set `HUB_RSS_LOGIN_FIRST=1` on both the system and acquisition workers alongside `HUB_RSS_TRACK_POLICY=chise-v2`. Keep the browser mount and required account pin on the acquisition worker only. The feed worker routes eligible candidates directly to the dedicated track check. Only a successful two-track receipt admits an ended public replay. Stop on a refusal and preserve prior holds. See [RSS admission and rollback](rss-watch-scope.md).
+
+## Legacy RSS fallback (2026-12-06)
 
 The scheduler uses `HUB_CHISE_RSS_SINCE` for the Chise-only Atom feed every 30 minutes.
 The system and acquisition workers enable track admission with `HUB_RSS_TRACK_POLICY=chise-v2`.

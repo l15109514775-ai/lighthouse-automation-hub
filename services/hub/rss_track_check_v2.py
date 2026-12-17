@@ -9,7 +9,7 @@ import time
 from adapters.youtube_rss_replay import CHISE, SOURCE, trusted
 from .db import encode
 from .errors import HubError
-from .rss_replay_discovery import admit, anonymous_only, route_check, wait_processing, PROCESSING_CODES
+from .rss_replay_discovery import admit, anonymous_only, route_check, wait_processing, PROCESSING_CODES, login_first
 from .source_controls import source_paused
 from .youtube_access import AcquisitionAccess
 
@@ -69,6 +69,10 @@ def run(settings,store,job):
     require(os.getenv('HUB_RSS_TRACK_POLICY')=='chise-v2' and mode in ('public','dedicated') and
             re.fullmatch('[A-Za-z0-9_-]{11}',vid) and job['source_id']==vid+':'+mode and
             not source_paused(settings.root,'youtube',CHISE),'RSS_TRACK_SCOPE_CHANGED')
+    route=job['payload'].get('route')
+    if route is not None or login_first():
+        require(login_first() and route in ('login_first','owner_once') and mode=='dedicated' and
+                os.getenv('HUB_YOUTUBE_ACCOUNT_PIN_REQUIRED')=='1','RSS_TRACK_SCOPE_CHANGED')
     def current(db):
         lease=db.execute('SELECT state,lease_owner,lease_until FROM jobs WHERE job_id=?',(job['job_id'],)).fetchone()
         require(lease and lease['state']=='processing' and lease['lease_owner']==job['lease_owner'] and
@@ -106,6 +110,12 @@ def run(settings,store,job):
     except (ValueError,KeyError,TypeError,AttributeError,OverflowError,RecursionError):
         error='RSS_TRACK_RECEIPT_INVALID'
     gate=AcquisitionAccess(settings,store)
+    if route and error:
+        if error in ('YOUTUBE_SESSION_ACCOUNT_PIN_MISMATCH','YOUTUBE_SESSION_UNAVAILABLE','YOUTUBE_SESSION_AUTH_EXPIRED'):
+            gate.trip('YOUTUBE_SESSION_UNAVAILABLE',job['job_id'])
+        elif (error=='YOUTUBE_RSS_PLAYER_UNKNOWN' and isinstance(receipt,dict) and
+              receipt.get('initial_status')=='LOGIN_REQUIRED'):
+            error='YOUTUBE_DOWNLOAD_ACCESS_RESTRICTED'
     if mode=='dedicated' and error=='YOUTUBE_RSS_SIGN_IN_REQUIRED':
         error='YOUTUBE_SESSION_AUTH_EXPIRED'
         gate.trip(error,job['job_id'])
@@ -148,6 +158,19 @@ def run(settings,store,job):
             else:
                 state=route_check(db,vid,'dedicated',time.time())
         elif error=='YOUTUBE_RSS_ORDINARY_VIDEO':state='ordinary'
+        elif (route=='login_first' and error in PROCESSING_CODES and
+              job['attempts']<settings.config['max_attempts'] and isinstance(receipt,dict) and
+              receipt.get('dedicated_session_loaded') is True and not receipt.get('human_verification') and
+              not receipt.get('challenge_prompt') and receipt.get('http_status') is None and
+              receipt.get('initial_status') in ('OK','LIVE_STREAM_OFFLINE') and
+              not db.execute('SELECT paused FROM youtube_acquisition_access WHERE singleton=1').fetchone()[0]):
+            if error=='YOUTUBE_RSS_NOT_ENDED':
+                # RSS timestamp changes wake the wait sooner. Keep long streams
+                # from consuming the finite attempt allowance at every feed tick.
+                state='waiting_for_end'
+                delay=(7200,21600,43200)[min(2,max(0,job['attempts']-1))]
+            else:
+                state,delay=wait_processing(db,vid,error)
         elif mode=='public' and error in PROCESSING_CODES and job['attempts'] < settings.config['max_attempts']:
             state,delay=wait_processing(db,vid,error)
         else:state='held'
