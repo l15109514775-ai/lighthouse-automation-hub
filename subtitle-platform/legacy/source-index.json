@@ -1,0 +1,753 @@
+{
+  "scope": "comparison before integration; exact paths and file modes, not git rename inference",
+  "standalone": {
+    "repo": "l15109514775-ai/subtitle-collaboration-platform",
+    "commit": "94dccfc9286856924d567270a791f91df28b616a",
+    "tree": "927aa437c67ef357da291f2254b231a304eb2446",
+    "files": 239
+  },
+  "hub": {
+    "repo": "l15109514775-ai/lighthouse-automation-hub",
+    "commit": "b86c5c521d18ebae228cabe7fe079f536aa085e1",
+    "prefix": "subtitle-platform/",
+    "tree": "57def6f55cf1136ad8797cbc4a7546e8a3ab6cd1",
+    "files": 251
+  },
+  "totals": {
+    "same": 170,
+    "standalone_only": 34,
+    "changed": 35,
+    "hub_only": 46
+  },
+  "differences": [
+    {
+      "path": ".github/workflows/offline-checks.yml",
+      "status": "standalone_only",
+      "standalone_blob": "8bac7048c6b402de8ca2ca4ab2649ed2f56a37aa",
+      "handling": "superseded",
+      "successor": ".github/workflows/subtitle-platform.yml"
+    },
+    {
+      "path": "README.md",
+      "status": "changed",
+      "standalone_blob": "45ff2d562069da8d3d21bceb45dcfb9989a9e96d",
+      "hub_blob": "ae821ad8a7c2c24025698adf6ebe17aac20588cf",
+      "handling": "hub_base"
+    },
+    {
+      "path": "SOURCE_MANIFEST.json",
+      "status": "changed",
+      "standalone_blob": "5aa36c4e30caa20b3a5bd0be8bef9b19427b5ea1",
+      "hub_blob": "6ce65946979ecbacc4aafc9397ccfc1d7f7869b5",
+      "handling": "regenerate_for_release"
+    },
+    {
+      "path": "bot/plugins/astrbot_plugin_subtitle_bridge/main.py",
+      "status": "changed",
+      "standalone_blob": "add1e0a5146f43291e5a835a5e89754728375add",
+      "hub_blob": "d895086c2c84daeb02a3446e87ffaa87ef40eb00",
+      "handling": "hub_base"
+    },
+    {
+      "path": "bot/plugins/astrbot_plugin_subtitle_notify/cleanup_worker.py",
+      "status": "changed",
+      "standalone_blob": "878b618ab9f00c1898285c021a6294a5cfcb51de",
+      "hub_blob": "fc114b135eb579829aa5dc5ba2b84723b1651407",
+      "handling": "hub_base"
+    },
+    {
+      "path": "bot/plugins/astrbot_plugin_subtitle_notify/main.py",
+      "status": "changed",
+      "standalone_blob": "8a1e71afeb2527767859bc9844776baba75a1d8c",
+      "hub_blob": "0c99da2330a271d01a932dc26d07226d78f4401d",
+      "handling": "hub_base"
+    },
+    {
+      "path": "bot/plugins/astrbot_plugin_subtitle_notify/outbox.py",
+      "status": "changed",
+      "standalone_blob": "ae44496b4af24fb11c2d4f4699f94104e7a9a739",
+      "hub_blob": "83292531832b075c5d0b5359c46439238c57c6eb",
+      "handling": "hub_base"
+    },
+    {
+      "path": "bot/plugins/astrbot_plugin_subtitle_notify/results.py",
+      "status": "changed",
+      "standalone_blob": "348352faa5cd733471a82d50c53b5a0e58b367b2",
+      "hub_blob": "78199503c75e1604b05f5522a5bfe6b43457768e",
+      "handling": "hub_base"
+    },
+    {
+      "path": "database/migrations.json",
+      "status": "changed",
+      "standalone_blob": "d1d7863f2d32898f128a0435967d1cd24ecb0ee0",
+      "hub_blob": "4d84ee02aca9fa1993adef9e28ac961dee471bec",
+      "handling": "hub_base"
+    },
+    {
+      "path": "database/migrations/050_api_worker_aliases.sql",
+      "status": "standalone_only",
+      "standalone_blob": "3197f3be3ad0d4a0eb880c9cf061045990494ba3",
+      "handling": "opt_in",
+      "successor": "subtitle-platform/legacy/api-worker-aliases.sql"
+    },
+    {
+      "path": "database/migrations/050_trial_automation.sql",
+      "status": "hub_only",
+      "hub_blob": "10ec3bbe30dc340634a06648e4595eb4f5821406",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/051_api_worker_reset_claims.sql",
+      "status": "standalone_only",
+      "standalone_blob": "3e1ad0b924b831d8bc65b61ac12798668b2c264a",
+      "handling": "opt_in",
+      "successor": "subtitle-platform/legacy/owner-reset-claims.sql"
+    },
+    {
+      "path": "database/migrations/051_auto_policy_list.sql",
+      "status": "hub_only",
+      "hub_blob": "f11d624ecff99447291422261a4f275af0c852b5",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/052_request_hard_delete.sql",
+      "status": "hub_only",
+      "hub_blob": "cd7719e6837a0d60142273de9b47ddd6c1ad45c6",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/053_purge_title_flex.sql",
+      "status": "hub_only",
+      "hub_blob": "32fbb9835b77778b1e073de2c385a66389d26ca1",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/054_purge_immutable.sql",
+      "status": "hub_only",
+      "hub_blob": "1bd2bc50a7505534fbd2470d6f81a98596690108",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/055_archive_approved_requests.sql",
+      "status": "hub_only",
+      "hub_blob": "a9e64b87a1df5f71dafea2bdfc2f564369fee721",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/056_approval_note_required.sql",
+      "status": "hub_only",
+      "hub_blob": "17f31c3fd754bb0229d0df40b3d517eda933e21d",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/057_approval_note_guard_fix.sql",
+      "status": "hub_only",
+      "hub_blob": "c50f0a29d126566699bb643d5a5bfce270a25538",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/058_qq_member_lookup.sql",
+      "status": "hub_only",
+      "hub_blob": "1b71a1bf1c4ff84e45ba7973ab6c1bd225090b22",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/059_soft_delete_items.sql",
+      "status": "hub_only",
+      "hub_blob": "e33973865c88f7a1cc8146d8d5f4f3e50bbee074",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/060_subtitle_retention_sweep.sql",
+      "status": "hub_only",
+      "hub_blob": "4e418ac832713841a3e15ab4449c11a6139b80e9",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/061_project_drafts.sql",
+      "status": "hub_only",
+      "hub_blob": "93a4810615dd16369cb4aa4926d794a25e27fa34",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/062_oa_draft_retention.sql",
+      "status": "hub_only",
+      "hub_blob": "7d64438b76fd9da8a4ef7b3d27a3425fe7679a46",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/063_oa_submission_review.sql",
+      "status": "hub_only",
+      "hub_blob": "0b0d6b867d164a2e2de10bc0c294e3c5328c8735",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/064_oa_custom_tags_cover.sql",
+      "status": "hub_only",
+      "hub_blob": "bd8bcf06f70279ea77ce27e3f0974f5d7068d5d3",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/065_oa_dynamic_posts.sql",
+      "status": "hub_only",
+      "hub_blob": "71108e1be2aad3b30560838904330e9d25e505d7",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/066_oa_allowlists.sql",
+      "status": "hub_only",
+      "hub_blob": "7c49eec3c0c7eff2b40c86239971615e835cea1b",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/067_oa_project_claim_guard.sql",
+      "status": "hub_only",
+      "hub_blob": "6ad118d58c7b48fa65f2d7b2191e4f754ca8d503",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/migrations/068_oa_attempt_lookup.sql",
+      "status": "hub_only",
+      "hub_blob": "0627e84b429d49eb9628293f62fa1991f212ea7a",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "database/rollback/rollback_068_oa_attempt_lookup.sql",
+      "status": "hub_only",
+      "hub_blob": "308da2a3720364d2d0cd4a18e513d380600a18a8",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "docs/AUTOMATION.md",
+      "status": "hub_only",
+      "hub_blob": "04c4aab60af6bd815a2728a8941f53cbbc144965",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "docs/从零搭建.md",
+      "status": "changed",
+      "standalone_blob": "4cc771a1aa750f34fe14f0662d5b399f8d512fbb",
+      "hub_blob": "012b6a81bb12178ee5acf7345cf4041432157cfe",
+      "handling": "hub_base"
+    },
+    {
+      "path": "docs/使用手册.md",
+      "status": "changed",
+      "standalone_blob": "72b308e485203546739d2b4a19fd09a4f464cb88",
+      "hub_blob": "59ca816330d65fc70af88f604934488c8c9775a6",
+      "handling": "hub_base"
+    },
+    {
+      "path": "docs/开源范围.html",
+      "status": "changed",
+      "standalone_blob": "87f3be48cb628caec2ae7b17b7996aebb2d58832",
+      "hub_blob": "daf74758e0852bc1e69c9576d429c98a5edd4dcc",
+      "handling": "hub_base"
+    },
+    {
+      "path": "docs/开源范围.md",
+      "status": "changed",
+      "standalone_blob": "0cce29c1010c8b3c8b28fd7c25d6e7134aae91c9",
+      "hub_blob": "bb12eb4bbc22e9927e7061d7e0251e264e1576f2",
+      "handling": "hub_base"
+    },
+    {
+      "path": "docs/版本更新.md",
+      "status": "changed",
+      "standalone_blob": "ca7d9c243dab87b60d7bb2365b7bdf2de63d3ee9",
+      "hub_blob": "d590291eac06ccc409c24e5539df13ca8b068179",
+      "handling": "hub_base"
+    },
+    {
+      "path": "experiments/LAUNCH_READINESS.md",
+      "status": "standalone_only",
+      "standalone_blob": "8f0b011239968c3606fec33d537b5f25b93857d6",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/README.md",
+      "status": "hub_only",
+      "hub_blob": "6c54fc5e68dd2c8f85e4e07923f72a0aec016f74",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "experiments/dispatcher/dispatch.cjs",
+      "status": "standalone_only",
+      "standalone_blob": "9168bca1c9f18d48427ec27a9d60f3055b8fb208",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/dispatcher/http.cjs",
+      "status": "standalone_only",
+      "standalone_blob": "9135add035f03a17dd2ba431e0431f03ec8965fc",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/dispatcher/preflight.cjs",
+      "status": "standalone_only",
+      "standalone_blob": "af45f81d676b7c348fc8ec671ebcfc20cf6d71d5",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-docs/20MIN_ENVIRONMENT.md",
+      "status": "standalone_only",
+      "standalone_blob": "3d6ce36b1e2068c852a56b2ca354db1e431abccc",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-docs/CLOUD_CLIPS.md",
+      "status": "standalone_only",
+      "standalone_blob": "f720169dfd686e3bf975e7036f5ac2e1cc9b8ecc",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-docs/CLOUD_SETUP.md",
+      "status": "standalone_only",
+      "standalone_blob": "c6f1b8f6e26d3aa49eeaa0dd7d12b3ed33f08b70",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-docs/RELEASE.md",
+      "status": "standalone_only",
+      "standalone_blob": "548201ff997eeb9cec60ba591e7127ce16e05449",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-docs/SETUP_STATUS.md",
+      "status": "standalone_only",
+      "standalone_blob": "cce50855904349952aecbb459a2f8fdefc39f074",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-tests/bridge-preview.reference.txt",
+      "status": "standalone_only",
+      "standalone_blob": "02062cf2a6f7b90ef4ccf24e52b0c8a595b74c54",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-tests/credits/database.mjs.reference.txt",
+      "status": "standalone_only",
+      "standalone_blob": "66e298ffd2efc90b255f8eece5a17698966efca4",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-tests/priority/database.mjs.reference.txt",
+      "status": "standalone_only",
+      "standalone_blob": "b631989ac9d309a23964cda8dd8d097db43b7798",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-tests/priority/results.py.reference.txt",
+      "status": "standalone_only",
+      "standalone_blob": "677308b7218331f9e37e0fc267f6d0d5a6d9776d",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-tests/production/database.mjs.reference.txt",
+      "status": "standalone_only",
+      "standalone_blob": "e69c115cc04dd705371dc128c9dd1317db10c00d",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-tests/production/test_per_job.py.reference.txt",
+      "status": "standalone_only",
+      "standalone_blob": "1613ff8ef0286fdaa5241eebd6af8c53742c1432",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-tests/production/worker_regression.py.reference.txt",
+      "status": "standalone_only",
+      "standalone_blob": "34506b6d4c0e182ef11563ffac9eb7370729fb0e",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-tests/requests/database.mjs.reference.txt",
+      "status": "standalone_only",
+      "standalone_blob": "42868220e9820f4750b5ea43b46fb9c2c60c1a08",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-tests/retention/database.mjs.reference.txt",
+      "status": "standalone_only",
+      "standalone_blob": "f771a5c25c81fa2078fea6a8b57169d80d459db2",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-tests/retention/regression.py.reference.txt",
+      "status": "standalone_only",
+      "standalone_blob": "f1144ac5f000408a0c2cf28c02356cf8ccd42c4d",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-tests/retention/test_worker.py.reference.txt",
+      "status": "standalone_only",
+      "standalone_blob": "8a0390536b9613e0f827128fb3979aacd69c5daa",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-tests/security/database.mjs.reference.txt",
+      "status": "standalone_only",
+      "standalone_blob": "3b2326292db54f0b49ead06d970e7570be283a01",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-tests/security/restore.mjs.reference.txt",
+      "status": "standalone_only",
+      "standalone_blob": "b0e3471d499aea8ea6baa8825b65054adc1cab7c",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-tests/security/verify-private-restore.mjs.reference.txt",
+      "status": "standalone_only",
+      "standalone_blob": "c3c00cfb1f224cf2769829a2b67a50189009280f",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-tests/semi/database.mjs.reference.txt",
+      "status": "standalone_only",
+      "standalone_blob": "b74455c0d89fcff58ee5d6b31ae9042e36b591e4",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/history-tests/semi/preview-server.py.reference.txt",
+      "status": "standalone_only",
+      "standalone_blob": "de967e2e4f7220cc5b79377b5ed5b84493dc3766",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/initial-worker/.gitignore",
+      "status": "standalone_only",
+      "standalone_blob": "0067151b52df09d6bc8dbc9e08517a93c9475978",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/initial-worker/CLOUD_SETUP.md",
+      "status": "standalone_only",
+      "standalone_blob": "b3b6dab480bb52a88f02cf6f35de7d1858ec590c",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/initial-worker/config.example.json",
+      "status": "standalone_only",
+      "standalone_blob": "674d699f3397b71e7d43417e16b39f947542823f",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/initial-worker/test_worker.py",
+      "status": "standalone_only",
+      "standalone_blob": "59565f4e2889f390afe7887b582ea0ee1a9d83d1",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "experiments/initial-worker/worker.py",
+      "status": "standalone_only",
+      "standalone_blob": "7a78b2854abcd0e7db45e7aa1a3f9cb3cc0f27e0",
+      "handling": "history_link_only"
+    },
+    {
+      "path": "runner/README.md",
+      "status": "hub_only",
+      "hub_blob": "c03e33334024476c3a9bf9f489721ffed3b86df6",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "runner/fetch_shanghai.py",
+      "status": "hub_only",
+      "hub_blob": "4217fda474224ed3934de12b8518aef226091058",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "runner/ingest.py",
+      "status": "hub_only",
+      "hub_blob": "393d934587018a4da7aaa98db8154fd408f36953",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "runner/poll_shanghai.py",
+      "status": "hub_only",
+      "hub_blob": "2a415cd7ec9827a64f6806ac2c0ab2c34f6d78ca",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "runner/runner.py",
+      "status": "hub_only",
+      "hub_blob": "1925e08386de447c236835b9bcf3e0e78e74d7eb",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "runner/systemd/subtitle-ingest.service",
+      "status": "hub_only",
+      "hub_blob": "39175154e0df306a2bfdf1e6b41111612da05da9",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "runner/systemd/subtitle-poller.service",
+      "status": "hub_only",
+      "hub_blob": "5618d894d131469585294aed5c14cce03ab62651",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "runner/test_ingest.py",
+      "status": "hub_only",
+      "hub_blob": "96e3ff9f3845240bf1b33f23738e328d828aa11b",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "site/board-publication-panels.css",
+      "status": "hub_only",
+      "hub_blob": "4185f5b71878a100b37d083e1f4f984a880ec784",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "site/cloud-job-tools.ops-20261022-2.js",
+      "status": "changed",
+      "standalone_blob": "3bc7e8f9fc7e9358858210308ddf94cf7b3df8c7",
+      "hub_blob": "2ad0fc1c6b0848b3d100f0b0bee2a35db839b1de",
+      "handling": "hub_base"
+    },
+    {
+      "path": "site/cloud-jobs.workers-20261023-1.js",
+      "status": "standalone_only",
+      "standalone_blob": "ea33e6e7848b0926d097f12eff53437e05439186",
+      "handling": "superseded",
+      "successor": "subtitle-platform/site/cloud-jobs.workers-20261106-1.js"
+    },
+    {
+      "path": "site/cloud-jobs.workers-20261106-1.js",
+      "status": "hub_only",
+      "hub_blob": "a5fe85a7e5bd971617d7b4d40638d1754704f1b7",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "site/cloud-launch.prod-20261022-1.js",
+      "status": "hub_only",
+      "hub_blob": "0a182398f2e826bb1582d6425646ec2d84bf4a0b",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "site/index.html",
+      "status": "changed",
+      "standalone_blob": "d10c0a9af9490db73fc37fc23625ef5de88379f5",
+      "hub_blob": "88f56923fb646ee53e52ea555ddec7f8ae304e18",
+      "handling": "hub_base"
+    },
+    {
+      "path": "site/oa-allowlists.js",
+      "status": "hub_only",
+      "hub_blob": "eceaad94dc2a371946c00da9f02d32502a466d0e",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "site/project-bilibili-draft.js",
+      "status": "hub_only",
+      "hub_blob": "90aba85876b75b69da82956a65c5585909cd1696",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "site/project-dynamic.js",
+      "status": "hub_only",
+      "hub_blob": "341a0227e0913899a65a2fd83c453d5526e5a45a",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "site/security-admin.js",
+      "status": "changed",
+      "standalone_blob": "48d8dd7511834f4901cb9c4430c312aa3abc2ded",
+      "hub_blob": "b04228fde5d5240db9f559d02e1fa64c252f583d",
+      "handling": "hub_base"
+    },
+    {
+      "path": "site/subtitle-request-tools.semi-20261022-1.js",
+      "status": "changed",
+      "standalone_blob": "0637621c7cc3ecba3ccff1811dc72e76056f5125",
+      "hub_blob": "663d639b724fc4011316ae9de8f13e9c8a20132c",
+      "handling": "hub_base"
+    },
+    {
+      "path": "site/subtitle-requests.allowlists.js",
+      "status": "hub_only",
+      "hub_blob": "090f2029bd6dd424c75ff97b6d93266ce4548479",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "site/subtitle-requests.auto-20261106-1.js",
+      "status": "hub_only",
+      "hub_blob": "fffbb791d57054ed838cd8a81ed0146507f2ec29",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "site/subtitle-requests.auto-20261106-3.js",
+      "status": "hub_only",
+      "hub_blob": "2c10789da1cb545235c1558579a0ae1751ff068b",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "site/subtitle-requests.auto-20261106-4.js",
+      "status": "hub_only",
+      "hub_blob": "1f2fdf4c87b693b36085ef4e4b6bc57b569f5b50",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "site/subtitle-requests.auto-20261106-5.js",
+      "status": "hub_only",
+      "hub_blob": "f4ae1af9a3b327c8769684fe5123bfb06011e0ee",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "site/subtitle-requests.delete-20261023-3.js",
+      "status": "changed",
+      "standalone_blob": "b779bd85a4b9948db5375cc074482a4cf2aa54e0",
+      "hub_blob": "5965639aaa0f68d3168804ee2e90c20a4200a5a7",
+      "handling": "hub_base"
+    },
+    {
+      "path": "site/subtitle-requests.semi-20261022-1.css",
+      "status": "changed",
+      "standalone_blob": "9374fab1116f706362f04dbdbd2799e0073acb39",
+      "hub_blob": "6112b189f8b1e6c20b70703a854c620911bd3500",
+      "handling": "hub_base"
+    },
+    {
+      "path": "site/usage-guide-20261023-1.js",
+      "status": "changed",
+      "standalone_blob": "f56aa2337ba1cb5b8044e1761daada0649f40bf1",
+      "hub_blob": "b90215204ca650709051f2cdaf75a1e299e136c4",
+      "handling": "hub_base"
+    },
+    {
+      "path": "tests/bridge/test_plugin.py",
+      "status": "changed",
+      "standalone_blob": "e4035c18b7ab18d7b014563f3228cff2d9a5a0c2",
+      "hub_blob": "586498c43627c13a715ec073e2c4af0197e40e0b",
+      "handling": "hub_base"
+    },
+    {
+      "path": "tests/database/oa-attempt-lookup.mjs",
+      "status": "hub_only",
+      "hub_blob": "da8d6501735a27b180730a8419bcdfd8c7bea77b",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "tests/ported/identities/site.cjs",
+      "status": "changed",
+      "standalone_blob": "83e5aba211575477b280be1d76f40f200ff19904",
+      "hub_blob": "98ec29247c2221ea2d95a8181a11fb29b009fd30",
+      "handling": "hub_base"
+    },
+    {
+      "path": "tests/test_configure.py",
+      "status": "changed",
+      "standalone_blob": "8047b7283accb3435b6549e9b499efb9d0973c73",
+      "hub_blob": "f364b395beed46c578d3fd7cbd23e552e1de73a2",
+      "handling": "hub_base"
+    },
+    {
+      "path": "tools/configure.py",
+      "status": "changed",
+      "standalone_blob": "61217c6b7772ae959adf1e1cf671eca4557c6ca3",
+      "hub_blob": "b4907b6cf0a2ffd34a971d0be0b1e5fa94f092f0",
+      "handling": "hub_base"
+    },
+    {
+      "path": "worker/CLOUD_SETUP.md",
+      "status": "changed",
+      "standalone_blob": "23d1309f83956611f4ec8dddb249947b015ecd0e",
+      "hub_blob": "48b2318a26b042f1c9d466a30d70b948f8d5370c",
+      "handling": "hub_base"
+    },
+    {
+      "path": "worker/PLATFORM_WORKER.md",
+      "status": "changed",
+      "standalone_blob": "30ecfa7703de5641996b9f69e87f539b6f85efd1",
+      "hub_blob": "b8ce0f91605c133c6c9dfc7061134a394154bdca",
+      "handling": "hub_base"
+    },
+    {
+      "path": "worker/README.md",
+      "status": "changed",
+      "standalone_blob": "3ddc6788e56b3579f6250e62449351c8c8bec043",
+      "hub_blob": "03fba9206916fc841d17d4631a5cea0edb9e032f",
+      "handling": "hub_base"
+    },
+    {
+      "path": "worker/asr_api.py",
+      "status": "hub_only",
+      "hub_blob": "dc806e3358c0eead5cf68c38666f76d2a0ad9935",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "worker/billing.py",
+      "status": "changed",
+      "standalone_blob": "f23fc2a9913564fc2727dc6cbc847d2040279f2b",
+      "hub_blob": "4e3aab934be31719ac37e75cbf12c659d66d8a36",
+      "handling": "hub_base"
+    },
+    {
+      "path": "worker/config.example.json",
+      "status": "changed",
+      "standalone_blob": "af8918819b701dec2ece22ce4ccc970f40e5b595",
+      "hub_blob": "6ef1942a282378e86ffd2ae29d6cde6407400865",
+      "handling": "hub_base"
+    },
+    {
+      "path": "worker/platform_worker.py",
+      "status": "changed",
+      "standalone_blob": "a54b7f67d9eae0d77cf8f9bbf4c09eb9621701e5",
+      "hub_blob": "dfd7688051a4539f8419de11dc86bd3ee4b54884",
+      "handling": "retain_hub_with_settings_compatibility"
+    },
+    {
+      "path": "worker/runtime.py",
+      "status": "changed",
+      "standalone_blob": "cde04e78ea871e245405f4fa3a1444f392d13153",
+      "hub_blob": "95841de780f6155944aa7c7505e1003b59d240d2",
+      "handling": "hub_base"
+    },
+    {
+      "path": "worker/test_asr_api.py",
+      "status": "hub_only",
+      "hub_blob": "dc28068d183e15b50eb628b6085f1a5f75b965e9",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "worker/test_empty_sound.py",
+      "status": "hub_only",
+      "hub_blob": "838730530bb0cdd66f210df444c1f738e491da96",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "worker/test_platform_worker.py",
+      "status": "changed",
+      "standalone_blob": "39efeba88ba118d95a7dab9c315a31cb0851debe",
+      "hub_blob": "732e5f3f0858443d1da414367585dc89f0181488",
+      "handling": "hub_base"
+    },
+    {
+      "path": "worker/tests/site-page.cjs",
+      "status": "hub_only",
+      "hub_blob": "6eea1eb34c018bea96e6d699a22fa3e00f78def5",
+      "handling": "retain_hub"
+    },
+    {
+      "path": "worker/tests/test_operations_ui.cjs",
+      "status": "changed",
+      "standalone_blob": "a42f770a27a9e56d02120dc46d8087c06f6b7e82",
+      "hub_blob": "fa689f1a748cacf1dfeb5f14d490e50e50b00b21",
+      "handling": "hub_base"
+    },
+    {
+      "path": "worker/tests/test_stability.py",
+      "status": "changed",
+      "standalone_blob": "009d060d80906c0ee873015802dc4892d8ec86e6",
+      "hub_blob": "80f4c1c5e9887821818dc0f63b5e4a29604c3942",
+      "handling": "hub_base"
+    },
+    {
+      "path": "worker/worker.py",
+      "status": "changed",
+      "standalone_blob": "0d474e63aa4bb5cd74ec84a37d9880bd9449e9e8",
+      "hub_blob": "4d4867269e5132afa38b366f35df3fb57694ea12",
+      "handling": "hub_base"
+    }
+  ]
+}

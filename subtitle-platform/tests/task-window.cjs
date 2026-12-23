@@ -32,7 +32,7 @@ async function boot(overrides={}) {
  const elements=new Map();
  const node=()=>({
   open:false,hidden:false,disabled:false,value:'',dataset:{},innerHTML:'',textContent:'',listeners:{},children:[],
-  append(...parts){this.children.push(...parts);},prepend(){},after(){},addEventListener(k,fn){this.listeners[k]=fn;},
+  insertAdjacentHTML(_,html){this.innerHTML+=html;},append(...parts){this.children.push(...parts);},prepend(){},after(){},addEventListener(k,fn){this.listeners[k]=fn;},
   showModal(){this.open=true;},close(){this.open=false;this.onclose?.();},focus(){},select(){},
   querySelector:()=>node(),querySelectorAll:()=>[],classList:{toggle(){}},
   reset(){},remove(){},replaceChildren(){this.children=[];this.innerHTML='';}
@@ -204,4 +204,15 @@ test('a pending publication lookup cannot attach to another dialog',async()=>{
  await b.open('B');delayed.resolve({allowed:true,items:[]});await publishing;
  assert.equal(b.$('#task-title').textContent,'Task B');
  assert.equal(b.$('#review-form').hidden,false);
+});
+
+test('large project uses server totals without claiming this page is complete',async()=>{
+ const b=await boot();
+ b.ctx.mock=()=>({...board('P'),tasks:Array.from({length:9},(_,i)=>task(String(i))),
+   task_total:408,review_total:201,task_counts:{submitted:201},has_more:true,tasks_have_more:true});
+ await b.evalJS("project='P';load()");
+ assert.equal(Number(b.$('#review-count').textContent),201);
+ assert.match(b.$('#review-queue').innerHTML,/共 201 项，本页载入 9 项/);
+ assert.doesNotMatch(b.$('#review-queue').innerHTML,/查看全部|已清空/);
+ assert.match(b.$('#project-heading').textContent,/共 408 项/);
 });

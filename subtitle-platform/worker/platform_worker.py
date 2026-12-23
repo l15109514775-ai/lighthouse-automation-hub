@@ -1,4 +1,4 @@
-"""Private Codex Cloud queue worker. Default is local configuration checks only."""
+"""Private subtitle queue worker. Default is local configuration checks only."""
 import argparse
 import base64
 from datetime import datetime
@@ -36,6 +36,7 @@ class LeaseLost(PlatformError): pass
 class InputExpired(PlatformError): pass
 class InvalidInput(PlatformError): pass
 class ConfigurationMissing(PlatformError): pass
+class WorkerIdentityConflict(ConfigurationMissing): pass
 class ReconciliationRequired(PlatformError): pass
 
 
@@ -117,25 +118,47 @@ def gateway_key():
     return key
 
 
+def worker_token(*, required=True):
+    """Both installations may name this capability. Never guess between identities."""
+    current = os.environ.get('SUBTITLE_PLATFORM_TOKEN')
+    legacy = os.environ.get('SUBTITLE_API_WORKER_TOKEN')
+    if current is not None and legacy is not None and current != legacy:
+        raise WorkerIdentityConflict('worker_identity_conflict')
+    value = current if current is not None else legacy
+    if value and any(c.isspace() for c in value):
+        raise ConfigurationMissing('platform_identity_invalid')
+    if required and not value:
+        raise ConfigurationMissing('platform_identity_absent')
+    return value
+
+
+def worker_endpoint():
+    # Only these two RPCs implement the established worker contract.
+    selected = os.environ.get('SUBTITLE_API_WORKER_RPC', 'st_cloud_worker_call')
+    if selected == 'st_cloud_worker_call':
+        return API
+    if selected == 'st_api_worker_call':
+        return 'https://' + HOST + '/v1/rdb/rest/rpc/st_api_worker_call'
+    raise ConfigurationMissing('unsupported_worker_rpc')
+
+
 class Client:
     def __init__(self):
-        if not os.environ.get('SUBTITLE_PLATFORM_TOKEN'):
-            raise ConfigurationMissing('platform_identity_absent')
+        worker_token()
+        self.endpoint = worker_endpoint()
         gateway_key()
         self.http = opener()
 
     def call(self, action, job=None, payload=None):
         if action not in ('claim', 'heartbeat', 'stop', 'publish', 'reserve'):
             raise PlatformError('invalid_action')
-        key = os.environ.get('SUBTITLE_PLATFORM_TOKEN')
-        if not key:
-            raise ConfigurationMissing('platform_identity_absent')
+        key = worker_token()
         gateway = gateway_key()
         payload = dict(payload or {})
         if action == 'claim':
             payload['workflow_version'] = 'per-job-v1'
         body = {'p_key': key, 'p_action': action, 'p_job': job, 'p_payload': payload}
-        request = urllib.request.Request(API, data=json.dumps(body).encode('utf-8'),
+        request = urllib.request.Request(self.endpoint, data=json.dumps(body).encode('utf-8'),
             headers={'Content-Type': 'application/json',
                      'Authorization': 'Bearer '+gateway}, method='POST')
         try:
@@ -579,8 +602,9 @@ def main(argv=None):
     args=parser.parse_args(argv)
     try:
         if not args.execute:
+            worker_endpoint()
             print(json.dumps({'state':'checked_not_claimed','request_sent':False,
-                'platform_identity_present':bool(os.environ.get('SUBTITLE_PLATFORM_TOKEN')),
+                'platform_identity_present':bool(worker_token(required=False)),
                 'platform_gateway_key_present':bool(os.environ.get('SUBTITLE_PLATFORM_GATEWAY_KEY')),
                 'work_root_outside_repository':not Path(args.work_root).resolve().is_relative_to(Path(__file__).resolve().parent)}))
             return 0

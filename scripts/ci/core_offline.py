@@ -14,12 +14,13 @@ PYTHON_CASES = [
     'test_rss_poll_deadline.py', 'test_youtube_monitor.py', 'test_youtube_access.py',
     'test_worker_type_isolation.py', 'test_worker_unexpected_retry.py',
     'test_autocare_successor.py', 'test_oa_attempt_recovery.py', 'test_receipt_identity.py',
+    'test_oa_empty_claim.py', 'test_oa_draft_handoff.py', 'test_oa_health.py', 'test_oa_monitor_observer.py',
     'test_tweet_model_outage.py', 'test_x_edit_guard.py', 'test_lock_protocol.py',
     'test_ops_gateway.py::test_unix_only_socket_ownership_mode_and_cleanup',
     'test_honorific_revision.py::test_blind_qa',
     'test_honorific_revision.py::test_revision_identity_and_cache',
 ]
-NODE_CASES = ['tests/tweet_caption_binding.test.mjs', 'tests/rolling_contract.test.mjs']
+NODE_CASES = ['tests/tweet_caption_binding.test.mjs', 'tests/rolling_contract.test.mjs', 'tests/oa_draft_evidence.test.mjs']
 NODE_SYNTAX = [
     'adapters/receipt_card_shadow.mjs', 'adapters/browser_publisher.mjs', 'adapters/render_machine_official_relations.mjs',
     'adapters/oa_private_draft.mjs', 'adapters/replay_part_contract_v5.mjs',

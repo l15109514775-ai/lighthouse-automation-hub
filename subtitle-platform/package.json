@@ -1,13 +1,15 @@
 {
-  "name": "subtitle-collaboration-platform",
+  "name": "lighthouse-subtitle-workbench",
   "version": "0.2.0-beta.1",
   "private": true,
   "license": "AGPL-3.0-only",
-  "description": "Community subtitle collaboration, controlled Cloud workers and QQ notifications",
+  "description": "灯塔字幕工作台 · 项目协作、云端字幕、团队通知与成品发布",
   "scripts": {
     "test:database": "node tests/database/smoke.mjs && node tests/database/installer.mjs && node tests/ported/identities/database.mjs",
     "test:ui": "node --test tests/ported/credits/site.cjs tests/ported/identities/site.cjs tests/ported/password-reset/reset.cjs tests/ported/priority/site.cjs tests/ported/requests/site.cjs && node --test tests/registration.cjs",
-    "test": "npm run test:database && npm run test:ui"
+    "test": "npm run test:database && npm run test:ui && npm run test:workbench && npm run test:panels",
+    "test:workbench": "node tests/database/oa-attempt-lookup.mjs && node tests/database/approval-policy.mjs && node tests/database/subtitle-retention-guard.mjs && node tests/database/publication-receipts.mjs && node tests/database/subtitle-queue.mjs && node tests/database/project-claims.mjs && node tests/database/oa-empty-claim.mjs && node tests/database/qq-job-scope.mjs && node tests/database/oa-retention-busy.mjs && node tests/database/board-review-visibility.mjs && node tests/database/legacy-compat.mjs && node tests/database/workbench-install.mjs --through 077",
+    "test:panels": "node --test tests/task-window.cjs tests/approval-policy.cjs tests/subtitle-request-polling.cjs tests/media-stream.cjs"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.5.10"

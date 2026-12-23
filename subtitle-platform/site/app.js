@@ -47,18 +47,30 @@ async function load(){
  render();
 }
 $('#refresh').onclick=()=>run(load);$('#project').onchange=()=>{project=$('#project').value||null;run(load)};$('#search').oninput=renderTasks;$('#filter').onchange=renderTasks;
-function render(){const t=data.tasks;$('#stats').innerHTML=[['待认领',t.filter(x=>x.state==='open').length],['进行中',t.filter(x=>x.state==='claimed').length],['待审核',t.filter(x=>x.state==='submitted').length],['已完成',t.filter(x=>x.state==='approved').length]].map(([label,n])=>`<div class="stat"><span>${label}</span><b>${n.toString().padStart(2,'0')}</b></div>`).join('');renderTasks();const sums=new Map();for(const e of data.points)sums.set(e.member_id,(sums.get(e.member_id)||0)+e.points);$('#credits').innerHTML=[...sums].sort((a,b)=>b[1]-a[1]).map(([id,n])=>`<div class="row"><b>${esc(who(id))}</b><span>${n} 分</span></div>`).join('')||empty('尚无积分记录，审核后会显示在这里。');$('#contributions').innerHTML=data.contributions.map(c=>`<div class="row"><div><b>${esc(who(c.member_id))} · ${esc(kinds[c.contribution_kind])}</b><p>${esc(c.human_work_description)}</p><small>凭证 ${esc(c.id)}<br>版本 ${esc(c.delivery_id)} · 审核 ${esc(c.review_id)}</small></div><span>${data.revocations.some(r=>r.contribution_id===c.id)?'已撤销':'已核验'}</span></div>`).join('')||empty('尚无已核验贡献。');$('#member-list').innerHTML=data.members.map(m=>`<div class="row"><b>${esc(m.display_name)}</b><span>${esc({lead:'项目负责人',reviewer:'审核',contributor:'成员'}[m.project_role]||'未分配到当前项目')}</span></div>`).join('')||empty('当前项目尚无成员。');$('#assign-member').innerHTML=data.members.map(m=>`<option value="${esc(m.id)}">${esc(m.display_name)}</option>`).join('')}
+function boardCount(state,tasks){
+ const loaded=tasks.filter(t=>t.state===state).length;
+ const n=data.task_counts?.[state]??(state==='submitted'?data.review_total:undefined);
+ return Number.isSafeInteger(n)&&n>=loaded?n:loaded;
+}
+function render(){const t=data.tasks;$('#stats').innerHTML=[['待认领',boardCount('open',t)],['进行中',boardCount('claimed',t)],['待审核',boardCount('submitted',t)],['已完成',boardCount('approved',t)]].map(([label,n])=>`<div class="stat"><span>${label}</span><b>${n.toString().padStart(2,'0')}</b></div>`).join('');renderTasks();const sums=new Map();for(const e of data.points)sums.set(e.member_id,(sums.get(e.member_id)||0)+e.points);$('#credits').innerHTML=[...sums].sort((a,b)=>b[1]-a[1]).map(([id,n])=>`<div class="row"><b>${esc(who(id))}</b><span>${n} 分</span></div>`).join('')||empty('尚无积分记录，审核后会显示在这里。');$('#contributions').innerHTML=data.contributions.map(c=>`<div class="row"><div><b>${esc(who(c.member_id))} · ${esc(kinds[c.contribution_kind])}</b><p>${esc(c.human_work_description)}</p><small>凭证 ${esc(c.id)}<br>版本 ${esc(c.delivery_id)} · 审核 ${esc(c.review_id)}</small></div><span>${data.revocations.some(r=>r.contribution_id===c.id)?'已撤销':'已核验'}</span></div>`).join('')||empty('尚无已核验贡献。');$('#member-list').innerHTML=data.members.map(m=>`<div class="row"><b>${esc(m.display_name)}</b><span>${esc({lead:'项目负责人',reviewer:'审核',contributor:'成员'}[m.project_role]||'未分配到当前项目')}</span></div>`).join('')||empty('当前项目尚无成员。');$('#assign-member').innerHTML=data.members.map(m=>`<option value="${esc(m.id)}">${esc(m.display_name)}</option>`).join('')}
 function empty(t){return `<div class="empty">${esc(t)}</div>`}
 function renderTasks(){
  if(!data||boardProject!==project)return;
  const search=$('#search').value.trim().toLowerCase(),filter=$('#filter').value;
  const tasks=data.tasks.filter(t=>(!filter||t.state===filter)&&t.title.toLowerCase().includes(search));
  $('#project-heading').textContent=data.projects.find(p=>p.id===project)?.title||'每一份交付，都值得被看见。';
+ if(data.tasks_have_more===true && Number.isSafeInteger(data.task_total) && data.task_total>data.tasks.length){
+  $('#project-heading').textContent+=`（共 ${data.task_total} 项，已载入 ${data.tasks.length} 项，当前筛选仅限已载入任务）`;
+ }
  $('#tasks').innerHTML=tasks.map(t=>{const claim=data.claims.find(c=>c.task_id===t.id),name=claim?who(claim.member_id):'等待认领';return `<tr><td><div class="task-name"><span class="task-mark" aria-hidden="true">${esc(({translate:'译',clip:'剪',timing:'轴',proofread:'校',encode:'压',cover:'图',publish:'发'})[t.kind]||'字')}</span><div><button class="task-title" data-task="${esc(t.id)}">${esc(t.title)}</button><p class="task-description">${esc(t.description||'暂无任务说明')}</p></div></div></td><td><span class="kind-label">${esc(kinds[t.kind]||'其他')}</span></td><td><span class="assignee"><span class="avatar" aria-hidden="true">${esc(claim?name.slice(0,1):'—')}</span>${esc(name)}</span></td><td><span class="badge ${esc(t.state)}">${esc(states[t.state]||t.state)}</span></td><td><button class="task-open" data-task="${esc(t.id)}" aria-label="查看任务 ${esc(t.title)}">查看 →</button></td></tr>`}).join('')||`<tr><td colspan="5">${empty(project?'暂无符合条件的任务。':'由组长创建项目并分配成员后，即可开始协作。')}</td></tr>`;
  const queue=data.tasks.filter(t=>t.state==='submitted');
- $('#review-count').textContent=queue.length;
- $('#review-queue').innerHTML=queue.slice(0,8).map(t=>`<button class="queue-item" data-task="${esc(t.id)}"><span class="queue-type">${esc(kinds[t.kind]||'任务')}<span>待审核 ↗</span></span><strong>${esc(t.title)}</strong><span class="queue-detail">打开交付版本与审核记录 →</span></button>`).join('')||'<div class="queue-empty"><span aria-hidden="true">✓</span><strong>审核队列已清空</strong><p>有任务提交后，会显示在这里。</p></div>';
- if(queue.length>8)$('#review-queue').insertAdjacentHTML('beforeend',`<button id="show-reviews" class="all-reviews">查看全部 ${queue.length} 项 →</button>`);
+ const reviewTotal=boardCount('submitted',data.tasks);
+ const partial=data.has_more===true||reviewTotal>queue.length;
+ $('#review-count').textContent=reviewTotal;
+ $('#review-queue').innerHTML=queue.slice(0,8).map(t=>`<button class="queue-item" data-task="${esc(t.id)}"><span class="queue-type">${esc(kinds[t.kind]||'任务')}<span>待审核 ↗</span></span><strong>${esc(t.title)}</strong><span class="queue-detail">打开交付版本与审核记录 →</span></button>`).join('')||(partial?'<p>还有待审核任务，请刷新后查看。</p>':'<div class="queue-empty"><span aria-hidden="true">✓</span><strong>审核队列已清空</strong><p>有任务提交后，会显示在这里。</p></div>');
+ if(partial)$('#review-queue').insertAdjacentHTML('beforeend',
+  `<p class="muted">待审核共 ${reviewTotal} 项，本页载入 ${queue.length} 项。处理后刷新可继续查看。</p>`);
+ if(queue.length>8)$('#review-queue').insertAdjacentHTML('beforeend',`<button id="show-reviews" class="all-reviews">${partial?'查看本页':'查看全部'} ${queue.length} 项 →</button>`);
  if($('#show-reviews'))$('#show-reviews').onclick=()=>{$('#filter').value='submitted';$('#search').value='';renderTasks()};
  document.querySelectorAll('[data-task]').forEach(el=>{el.onclick=()=>run(()=>openTask(el.dataset.task))});
 }

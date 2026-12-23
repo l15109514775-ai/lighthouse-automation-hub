@@ -4,6 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lighthouse-automation-hub"
+description = "Lighthouse · 灯塔字幕工作台与自动化中心"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.32,<1", "httpx>=0.28,<1", "apscheduler>=3.11,<4", "psutil>=6,<8", "mcp>=1.20,<2", "cryptography>=50.0.2,<51", "yt-dlp==2026.11.23", "yt-dlp-ejs==0.8.0"]

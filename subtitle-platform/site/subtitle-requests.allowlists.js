@@ -4,15 +4,15 @@ const requestedIntake=new URLSearchParams(location.search).get('request');
 let focusedIntake=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestedIntake||'')?requestedIntake:null;
 const requestStates={uploading:'上传未完成',pending:'待组长审批',approved:'已批准',rejected:'已驳回',withdrawn:'已撤回'};
 const requestPanel=document.createElement('details');requestPanel.id='subtitle-request-panel';requestPanel.className='card collapsible-panel';
-requestPanel.innerHTML=`<summary><span class="eyebrow">SUBTITLE REQUESTS</span> 字幕申请与审批</summary><div class="section-heading"><div><div class="eyebrow">SUBTITLE REQUESTS</div><h2>字幕申请与审批</h2></div><button id="subtitle-request-refresh" type="button">刷新申请</button></div>
+requestPanel.innerHTML=`<summary><span class="eyebrow">SUBTITLE REQUESTS</span> 字幕申请与审批</summary><p id="subtitle-request-sync" class="muted" role="status"></p><div class="section-heading"><div><div class="eyebrow">SUBTITLE REQUESTS</div><h2>字幕申请与审批</h2></div><button id="subtitle-request-refresh" type="button">刷新申请</button></div>
 <p class="muted">组员上传登记 → 白名单自动批准（未在白名单时由组长手动批准）→ 自托管执行器自动领取 → 字幕自动回传 → 人工听校。登记和批准本身不会调用识别或翻译接口。</p>
-<p class="muted">执行器每 5 分钟检查一次：白名单申请自动批准并领取，开始与完成会私聊申请人和组长；未在白名单的申请仍由组长手动批准。登记草稿不会通知。原视频上传完成后保留7天，到期后在下一检查时段自动清理，字幕与报告继续保留；执行中或结果待核对的任务暂缓清理。</p>
+<p class="muted">服务器按计划检查申请，领取时间取决于轮询安排和队列进度。可随时刷新申请查看状态，无需手动启动。原视频上传完成后按 7 天保留规则处理，执行中或待核对的素材暂缓清理。字幕与报告继续保留。</p>
 <details><summary>登记字幕申请</summary><p class="muted">单视频不超过20分钟、1GB。每人最多3项待处理申请；上传中断不支持续传，可撤回后重传。等待审批时不生成云端执行任务。</p>
 <form id="subtitle-request-form"><label>直播标题<input id="subtitle-request-title" required maxlength="125"></label><label>时间段<input id="subtitle-request-timestamp" required maxlength="40" placeholder="例如 01:00–21:00"></label><label>原视频<input id="subtitle-request-file" type="file" accept=".mp4,.mkv,.mov,.webm" required></label><label>申请说明<textarea id="subtitle-request-notes" maxlength="1000" rows="2" placeholder="字幕需求、注意事项"></textarea></label><button class="primary" type="submit">上传并提交审批</button><button id="subtitle-request-abort" type="button" hidden>停止上传</button><p id="subtitle-request-upload-status" role="status"></p></form></details>
 <button id="subtitle-request-deleted" type="button">已删除申请</button><button id="subtitle-request-all" type="button" hidden>查看全部申请</button><div id="subtitle-request-list"></div><p id="subtitle-request-message" role="status"></p>`;
 $('#cloud-panel').before(requestPanel);
 const requestDialog=document.createElement('dialog');requestDialog.id='subtitle-approval-dialog';
-requestDialog.innerHTML=`<form id="subtitle-approval-form"><h2>审批字幕申请</h2><p id="subtitle-approval-summary"></p><label>审批结论<select id="subtitle-approval-decision"><option value="approved">批准并生成执行任务</option><option value="rejected">驳回申请</option></select></label><div id="subtitle-approval-budget"><label>API 执行器<select id="subtitle-approval-worker"></select></label><label>视频时长上限（秒）<input id="subtitle-approval-seconds" type="number" min="1" max="1200" value="1200"></label><label>文字请求上限<input id="subtitle-approval-text" type="number" min="1" max="400" value="400"></label><label>千问识别请求上限<input id="subtitle-approval-qwen" type="number" min="1" max="40" value="40"></label><label><input id="subtitle-approval-consent" type="checkbox">我批准此申请在上述额度内调用接口；实际费用以供应商账单为准。</label><p class="muted">批准后执行器会在 5 分钟内自动领取；素材访问授权约23小时，过期后需重新上传。</p></div><label>审批意见（批准/驳回都必填）<textarea id="subtitle-approval-note" rows="2" maxlength="300" required placeholder="写明批准理由或驳回原因"></textarea></label><div class="toolbar"><button id="subtitle-approval-close" type="button">返回</button><button class="primary" type="submit">确认审批</button></div><p id="subtitle-approval-message" role="status"></p></form>`;
+requestDialog.innerHTML=`<form id="subtitle-approval-form"><h2>审批字幕申请</h2><p id="subtitle-approval-summary"></p><label>审批结论<select id="subtitle-approval-decision"><option value="approved">批准并生成执行任务</option><option value="rejected">驳回申请</option></select></label><div id="subtitle-approval-budget"><label>API 执行器<select id="subtitle-approval-worker"></select></label><label>视频时长上限（秒）<input id="subtitle-approval-seconds" type="number" min="1" max="1200" value="1200"></label><label>文字请求上限<input id="subtitle-approval-text" type="number" min="1" max="400" value="400"></label><label>千问识别请求上限<input id="subtitle-approval-qwen" type="number" min="1" max="40" value="40"></label><label><input id="subtitle-approval-consent" type="checkbox">我批准此申请在上述额度内调用接口；实际费用以供应商账单为准。</label><p class="muted">批准后由服务器定时领取。若素材授权过期，先核对原任务并尝试刷新授权，不要重复登记。</p></div><label>审批意见（批准/驳回都必填）<textarea id="subtitle-approval-note" rows="2" maxlength="300" required placeholder="写明批准理由或驳回原因"></textarea></label><div class="toolbar"><button id="subtitle-approval-close" type="button">返回</button><button class="primary" type="submit">确认审批</button></div><p id="subtitle-approval-message" role="status"></p></form>`;
 document.body.append(requestDialog);
 const requestDeleteDialog=document.createElement('dialog');requestDeleteDialog.id='request-delete-dialog';
 requestDeleteDialog.innerHTML='<h2>删除字幕申请</h2><p id="request-delete-title"></p><p>删除申请记录后从列表隐藏，可在“已删除申请”中恢复。原视频仍按7天保留规则清理，字幕与报告不受影响。</p><div class="toolbar"><button id="request-delete-cancel" type="button">返回</button><button id="request-delete-confirm" type="button" class="danger">确认删除申请</button></div>';
@@ -23,17 +23,105 @@ $('#request-delete-cancel').onclick=()=>closeRequestDelete(false);$('#request-de
 requestDeleteDialog.addEventListener('cancel',e=>{e.preventDefault();closeRequestDelete(false);});
 let approvalRequest=null,requestUploadAbort=null;
 function requestStatus(text){$('#subtitle-request-upload-status').textContent=text;}
-async function loadSubtitleRequests(){const session=SessionFence.capture();const response=showDeletedSubtitleRequests?await rpc('st_subtitle_requests_trash'):await rpc('st_subtitle_requests_view',{p_request:focusedIntake});session.check();const rows=response.requests;const retention=rows.length?await rpc('st_source_retention_status',{p_requests:rows.map(r=>r.id)}):[];session.check();subtitleRequests=rows.map(r=>{const s=retention.find(s=>s.id===r.id);return {...r,source_delete_after:s?.delete_after,source_cleaned_at:s?.cleaned_at};});$('#subtitle-request-all').hidden=!focusedIntake||showDeletedSubtitleRequests;$('#subtitle-request-deleted').textContent=showDeletedSubtitleRequests?'返回申请列表':'已删除申请';renderSubtitleRequests();}
+// The panel shares one read across the board, timer and manual refresh.
+// Changing a filter or completing a write invalidates the entire two-RPC read.
+let requestEpoch=0, requestFlight=null, requestFailures=0, requestNextRead=0, requestLastSync=0;
+const requestReadInterval=30000;
+const requestRetryDelays=[60000,120000,240000];
+function invalidateRequestList(){
+ requestEpoch++;
+ requestFailures=0;
+ requestNextRead=0;
+ requestLastSync=0;
+}
+function requestListVisible(){
+ return requestPanel.open && document.visibilityState==='visible' && data?.me &&
+  (typeof view==='undefined'||view==='board') && !requestDialog.open && !requestDeleteDialog.open;
+}
+function showRequestSync(note=''){
+ const last=requestLastSync?'上次更新 '+new Date(requestLastSync).toLocaleString('zh-CN')+'。':'';
+ $('#subtitle-request-sync').textContent=last+note;
+}
+function subtitleRequestHint(r){
+ if(r.state==='pending'&&subtitleSourceExpired(r))return '原视频保留期已满，请撤回后重新上传申请。';
+ if(r.state==='approved'&&r.job_state==='queued')return '已进入服务器队列。请在云任务中核对进度，无需另行发送执行指令。';
+ return CloudJobTools.requestHint(r);
+}
+function loadSubtitleRequests(automatic=false){
+ if(!data?.me||(automatic&&(!requestListVisible()||subtitleUploading)))return Promise.resolve(false);
+ const session=SessionFence.capture(),epoch=requestEpoch,deleted=showDeletedSubtitleRequests;
+ const request=focusedIntake,member=data.me.id;
+ const current=()=>epoch===requestEpoch && !session.signal?.aborted && data?.me?.id===member &&
+  deleted===showDeletedSubtitleRequests && request===focusedIntake;
+ if(requestFlight){
+  if(requestFlight.epoch===epoch)return requestFlight.promise;
+  // A mutation or filter switch needs the result of a *new* read, never a
+  // pending pre-write snapshot. Wait for the old RPC before starting it.
+  const resume=()=>current()&&loadSubtitleRequests(automatic);
+  return requestFlight.promise.then(resume,resume);
+ }
+ const flight={epoch,started:Date.now()};
+ requestFlight=flight;
+ showRequestSync('正在刷新…');
+ flight.promise=(async()=>{
+  try{
+   const response=deleted?await rpc('st_subtitle_requests_trash'):await rpc('st_subtitle_requests_view',{p_request:request});
+   if(!current())return false;
+   session.check();
+   if(automatic&&(!requestListVisible()||subtitleUploading)){
+    showRequestSync('已暂停自动刷新。');
+    return false;
+   }
+   const rows=response.requests;
+   const retention=rows.length?await rpc('st_source_retention_status',{p_requests:rows.map(r=>r.id)}):[];
+   if(!current())return false;
+   session.check();
+   subtitleRequests=rows.map(r=>{
+    const s=retention.find(s=>s.id===r.id);
+    return {...r,source_delete_after:s?.delete_after,source_cleaned_at:s?.cleaned_at};
+   });
+   $('#subtitle-request-all').hidden=!request||deleted;
+   $('#subtitle-request-deleted').textContent=deleted?'返回申请列表':'已删除申请';
+   renderSubtitleRequests();
+   requestLastSync=Date.now();
+   requestNextRead=flight.started+requestReadInterval;
+   requestFailures=0;
+   showRequestSync();
+   return true;
+  }catch(error){
+   if(!current())return false;
+   const delay=requestRetryDelays[requestFailures++];
+   requestNextRead=delay?Date.now()+delay:Infinity;
+   showRequestSync(delay?'刷新失败，展开时将在 '+(delay/60000)+' 分钟后重试，也可手动刷新。':'自动刷新已暂停，请检查网络并手动刷新。');
+   return false;
+  }
+ })().finally(()=>{if(requestFlight===flight)requestFlight=null;});
+ return flight.promise;
+}
+function readRequestList(){return loadSubtitleRequests(false);}
+function refreshChangedRequests(){invalidateRequestList();return readRequestList();}
+function maybeReadRequests(onOpen=false){
+ if(!requestListVisible()||subtitleUploading)return;
+ if(requestFlight){
+  if(onOpen&&requestFlight.epoch!==requestEpoch)return loadSubtitleRequests(true);
+  if(Date.now()-requestFlight.started>=60000)showRequestSync('正在等待上一次刷新，请稍后再查看。');
+  return;
+ }
+ if(Date.now()<requestNextRead)return;
+ if(onOpen||!requestLastSync||requestFailures||(!showDeletedSubtitleRequests&&subtitleRequests.some(r=>['uploading','pending'].includes(r.state))))
+  return loadSubtitleRequests(true);
+}
+
 function subtitleSourceExpired(r){return !!r.source_cleaned_at||!!(r.source_delete_after&&new Date(r.source_delete_after)<=new Date());}
-$('#subtitle-request-deleted').onclick=()=>run(async()=>{showDeletedSubtitleRequests=!showDeletedSubtitleRequests;await loadSubtitleRequests();},'#subtitle-request-message');
-$('#subtitle-request-all').onclick=()=>run(async()=>{focusedIntake=null;await loadSubtitleRequests();},'#subtitle-request-message');
+$('#subtitle-request-deleted').onclick=()=>run(async()=>{showDeletedSubtitleRequests=!showDeletedSubtitleRequests;await refreshChangedRequests();},'#subtitle-request-message');
+$('#subtitle-request-all').onclick=()=>run(async()=>{focusedIntake=null;await refreshChangedRequests();},'#subtitle-request-message');
 function renderSubtitleRequests(){
  const owner=!!data?.me.owner;
- $('#subtitle-request-list').innerHTML=subtitleRequests.map(r=>`<article class="version" id="subtitle-request-${esc(r.id)}"><header><b>${esc(r.stream_title)}｜${esc(r.timestamp_label)}</b><span class="badge">${esc(requestStates[r.state])}</span></header><p class="muted">${esc(subtitleSourceExpired(r)&&r.state==='pending'?'原视频保留期已满，请撤回后重新上传申请。':CloudJobTools.requestHint(r))}</p><p>${esc(r.submitter)} · ${esc(r.declared_seconds)}秒 · ${esc(MediaFiles.bytes(r.byte_size))}</p><p class="muted">${esc(r.file_name)}${r.notes?' · '+esc(r.notes):''}</p>${r.review_note?'<p>审批意见：'+esc(r.review_note)+'</p>':''}${r.job_id?'<p>云任务：'+esc(cloudStates[r.job_state]||r.job_state)+'<br><small>'+esc(r.job_id)+'</small></p>':''}${r.source_delete_after?'<p class="muted">原视频：'+(r.source_cleaned_at?'已清理，字幕与报告继续保留。':subtitleSourceExpired(r)?'保留期已满，待检查时段清理；执行中或待核对任务暂缓。':'保留至 '+esc(new Date(r.source_delete_after).toLocaleString('zh-CN'))+'，之后在检查时段自动清理。')+'</p>':''}<small>申请 ${esc(r.id)} · ${esc(new Date(r.created_at).toLocaleString('zh-CN'))}</small><div class="toolbar">${(r.state==='withdrawn'||(owner&&r.state==='approved'&&['cancelled','failed','succeeded'].includes(r.job_state)))?'<button type="button" '+(r.deleted_at?'data-request-restore':'data-request-delete')+'="'+esc(r.id)+'">'+(r.deleted_at?'恢复申请':'删除申请')+'</button>':''}${owner&&showDeletedSubtitleRequests&&['withdrawn','rejected'].includes(r.state)&&!r.job_id?'<button type="button" data-request-purge="'+esc(r.id)+'">永久删除</button>':''}${owner&&r.state==='pending'&&!subtitleSourceExpired(r)?'<button type="button" data-request-review="'+esc(r.id)+'">审批申请</button>':''}${['uploading','pending'].includes(r.state)?'<button type="button" data-request-withdraw="'+esc(r.id)+'">撤回申请</button>':''}${owner?'<button type="button" data-request-packet="'+esc(r.id)+'">复制通知摘要</button>':''}${owner&&r.state==='approved'&&r.job_state==='queued'&&!subtitleSourceExpired(r)?'<button type="button" data-request-copy="'+esc(r.id)+'">复制云端执行指令</button><button type="button" data-request-refresh="'+esc(r.id)+'">刷新素材授权</button>':''}</div>${r.state==='approved'&&r.job_state==='queued'?'<p class="muted">素材授权到期：'+esc(new Date(r.source_expires_at).toLocaleString('zh-CN'))+'；由组长手动在 API Worker 发送一次执行指令。</p>':''}</article>`).join('')||empty(showDeletedSubtitleRequests?'暂无已删除申请。':'暂无字幕申请。');
+ $('#subtitle-request-list').innerHTML=subtitleRequests.map(r=>`<article class="version" id="subtitle-request-${esc(r.id)}"><header><b>${esc(r.stream_title)}｜${esc(r.timestamp_label)}</b><span class="badge">${esc(requestStates[r.state])}</span></header><p class="muted">${esc(subtitleRequestHint(r))}</p><p>${esc(r.submitter)} · ${esc(r.declared_seconds)}秒 · ${esc(MediaFiles.bytes(r.byte_size))}</p><p class="muted">${esc(r.file_name)}${r.notes?' · '+esc(r.notes):''}</p>${r.review_note?'<p>审批意见：'+esc(r.review_note)+'</p>':''}${r.job_id?'<p>云任务：'+esc(cloudStates[r.job_state]||r.job_state)+'<br><small>'+esc(r.job_id)+'</small></p>':''}${r.source_delete_after?'<p class="muted">原视频：'+(r.source_cleaned_at?'已清理，字幕与报告继续保留。':subtitleSourceExpired(r)?'保留期已满，待检查时段清理；执行中或待核对任务暂缓。':'保留至 '+esc(new Date(r.source_delete_after).toLocaleString('zh-CN'))+'，之后在检查时段自动清理。')+'</p>':''}<small>申请 ${esc(r.id)} · ${esc(new Date(r.created_at).toLocaleString('zh-CN'))}</small><div class="toolbar">${(r.state==='withdrawn'||(owner&&r.state==='approved'&&['cancelled','failed','succeeded'].includes(r.job_state)))?'<button type="button" '+(r.deleted_at?'data-request-restore':'data-request-delete')+'="'+esc(r.id)+'">'+(r.deleted_at?'恢复申请':'删除申请')+'</button>':''}${owner&&showDeletedSubtitleRequests&&['withdrawn','rejected'].includes(r.state)&&!r.job_id?'<button type="button" data-request-purge="'+esc(r.id)+'">永久删除</button>':''}${owner&&r.state==='pending'&&!subtitleSourceExpired(r)?'<button type="button" data-request-review="'+esc(r.id)+'">审批申请</button>':''}${['uploading','pending'].includes(r.state)?'<button type="button" data-request-withdraw="'+esc(r.id)+'">撤回申请</button>':''}${owner?'<button type="button" data-request-packet="'+esc(r.id)+'">复制通知摘要</button>':''}${owner&&r.state==='approved'&&r.job_state==='queued'&&!subtitleSourceExpired(r)?'<button type="button" data-request-copy="'+esc(r.id)+'">复制备用执行指令</button><button type="button" data-request-refresh="'+esc(r.id)+'">刷新素材授权</button>':''}</div>${r.state==='approved'&&r.job_state==='queued'?'<p class="muted">素材授权到期：'+esc(new Date(r.source_expires_at).toLocaleString('zh-CN'))+'；服务器按计划领取，请勿重复启动。</p>':''}</article>`).join('')||empty(showDeletedSubtitleRequests?'暂无已删除申请。':'暂无字幕申请。');
  document.querySelectorAll('[data-request-delete],[data-request-restore]').forEach(b=>b.onclick=()=>run(async()=>{
   const deleting=!!b.dataset.requestDelete,id=b.dataset.requestDelete||b.dataset.requestRestore;
   const session=SessionFence.capture();if(deleting&&!await confirmRequestDelete(id))return;session.check();b.disabled=true;
-  try{await rpc('st_subtitle_request_set_deleted',{p_request:id,p_deleted:deleting});session.check();await loadSubtitleRequests();$('#subtitle-request-message').textContent=deleting?'申请已删除，可在“已删除申请”中恢复。':'申请已恢复到列表，原审批与云任务状态保持不变。';}
+  try{await rpc('st_subtitle_request_set_deleted',{p_request:id,p_deleted:deleting});session.check();await refreshChangedRequests();$('#subtitle-request-message').textContent=deleting?'申请已删除，可在“已删除申请”中恢复。':'申请已恢复到列表，原审批与云任务状态保持不变。';}
   finally{if(b.isConnected)b.disabled=false;}
  },'#subtitle-request-message'));
  document.querySelectorAll('[data-request-purge]').forEach(b=>b.onclick=()=>run(async()=>{
@@ -42,23 +130,23 @@ function renderSubtitleRequests(){
   const title=prompt('请输入标题「'+r.stream_title+'」以确认永久删除：','');
   if(title!==r.stream_title&&title!==r.stream_title+'｜'+r.timestamp_label){$('#subtitle-request-message').textContent='标题不匹配，未删除。';return;}
   await rpc('st_subtitle_request_purge',{p_request:r.id,p_confirmation:title});
-  await loadSubtitleRequests();
+  await refreshChangedRequests();
   $('#subtitle-request-message').textContent='申请已永久删除。';
  },'#subtitle-request-message'));
  document.querySelectorAll('[data-request-review]').forEach(b=>b.onclick=()=>openSubtitleApproval(b.dataset.requestReview));
  document.querySelectorAll('[data-request-withdraw]').forEach(b=>b.onclick=()=>run(async()=>{
   if(!confirm('撤回此申请？已上传素材不会立即永久删除；撤回后不能继续审批。'))return;
-  await rpc('st_subtitle_request_withdraw',{p_request:b.dataset.requestWithdraw});await loadSubtitleRequests();
+  await rpc('st_subtitle_request_withdraw',{p_request:b.dataset.requestWithdraw});await refreshChangedRequests();
  },'#subtitle-request-message'));
  document.querySelectorAll('[data-request-copy]').forEach(b=>b.onclick=()=>run(async()=>{
   const packet=await rpc('st_subtitle_request_packet',{p_request:b.dataset.requestCopy});if(!packet.instruction)throw Error('任务尚未批准、已启动、素材授权过期或API 执行器不可用；请核对状态。');
-  await navigator.clipboard.writeText(packet.instruction);$('#subtitle-request-message').textContent='已复制。请在现有 API Worker 字幕环境新建任务，粘贴并发送一次；结果自动回传。';
+  await navigator.clipboard.writeText(packet.instruction);$('#subtitle-request-message').textContent='已复制备用指令。服务器会自动领取，请勿重复执行。';
  },'#subtitle-request-message'));
  document.querySelectorAll('[data-request-packet]').forEach(b=>b.onclick=()=>run(async()=>{
-  const packet=await rpc('st_subtitle_request_packet',{p_request:b.dataset.requestPacket});await navigator.clipboard.writeText(SubtitleRequestTools.notification(packet));$('#subtitle-request-message').textContent='通知摘要已复制，可人工转发。自动提醒以绑定群的机器人回执为准；必要时也可人工转发。';
+  const packet=await rpc('st_subtitle_request_packet',{p_request:b.dataset.requestPacket});await navigator.clipboard.writeText(SubtitleRequestTools.notification({...packet,instruction:null}));$('#subtitle-request-message').textContent='通知摘要已复制，可人工转发。自动提醒以绑定群的机器人回执为准；必要时也可人工转发。';
  },'#subtitle-request-message'));
  document.querySelectorAll('[data-request-refresh]').forEach(b=>b.onclick=()=>run(async()=>{
-  b.disabled=true;try{const r=subtitleRequests.find(x=>x.id===b.dataset.requestRefresh),sources=await signSubtitleSources(r);await rpc('st_subtitle_request_refresh',{p_request:r.id,p_sources:sources});await load();$('#subtitle-request-message').textContent='已刷新素材授权；沿用同一个云任务和原批准额度，没有重置请求账本。';}finally{if(b.isConnected)b.disabled=false;}
+  b.disabled=true;try{const r=subtitleRequests.find(x=>x.id===b.dataset.requestRefresh),sources=await signSubtitleSources(r);await rpc('st_subtitle_request_refresh',{p_request:r.id,p_sources:sources});invalidateRequestList();await load();$('#subtitle-request-message').textContent='已刷新素材授权；沿用同一个云任务和原批准额度，没有重置请求账本。';}finally{if(b.isConnected)b.disabled=false;}
  },'#subtitle-request-message'));
 }
 async function signSubtitleSources(r){
@@ -86,7 +174,7 @@ $('#subtitle-approval-form').onsubmit=e=>{e.preventDefault();const form=e.curren
   Object.assign(payload,{p_worker:$('#subtitle-approval-worker').value,p_max_seconds:Number($('#subtitle-approval-seconds').value),p_max_text:Number($('#subtitle-approval-text').value),p_max_secondary:Number($('#subtitle-approval-qwen').value),p_sources:await signSubtitleSources(approvalRequest)});
   CloudLimits.validate({seconds:payload.p_max_seconds,text:payload.p_max_text,qwen:payload.p_max_secondary});
  }
- await rpc('st_subtitle_request_decide',payload);requestDialog.close();await load();$('#subtitle-request-message').textContent=decision==='approved'?'已批准，执行器会在 5 分钟内自动领取并执行。':'申请已驳回。';
+ await rpc('st_subtitle_request_decide',payload);requestDialog.close();invalidateRequestList();await load();$('#subtitle-request-message').textContent=decision==='approved'?'已批准，等待服务器按计划领取。':'申请已驳回。';
  },'#subtitle-approval-message');};
 async function subtitleVideoDuration(file,signal){
  return new Promise((resolve,reject)=>{
@@ -116,14 +204,28 @@ $('#subtitle-request-form').onsubmit=async e=>{
    const signed=await request('/v1/storages/object/sign/subtitle-inputs/'+MediaFiles.objectPath(path),{expiresIn:86400});session.check();const signedUrl=signed.fullSignedURL||signed.signedURL;if(!signedUrl)throw Error('素材签名失败（'+path+'）');sources.push({path,byte_size:part.size,url:signedUrl});
   }
   session.check();if(signal.aborted)throw Error('上传已停止');await rpc('st_subtitle_request_submit',{p_request:prepared.request_id,p_sources:sources});submitted=true;showDeletedSubtitleRequests=false;
-  requestStatus('视频已登记，等待自动审批（白名单）或组长审批。尚未调用识别、翻译。');focusedIntake=null;form.reset();await loadSubtitleRequests();
- }catch(error){requestStatus((signal.aborted?'上传已停止。':error.message)+' 请刷新申请核对状态；不要立即重复上传。未完成申请可撤回后重传。');if(prepared&&!submitted&&!session.signal.aborted){try{await loadSubtitleRequests();}catch{}}}
+  requestStatus('视频已登记，等待自动审批（白名单）或组长审批。尚未调用识别、翻译。');focusedIntake=null;form.reset();
+  // The submit was acknowledged. A failed list read cannot undo that.
+  invalidateRequestList();
+  if(requestPanel.open)await readRequestList();
+ }catch(error){if(session.signal.aborted)return;requestStatus((signal.aborted?'上传已停止。':error.message)+' 请刷新申请核对状态；不要立即重复上传。未完成申请可撤回后重传。');if(prepared&&!submitted&&!session.signal.aborted){invalidateRequestList();if(requestPanel.open)await readRequestList();}}
  finally{subtitleUploading=false;requestUploadAbort=null;button.disabled=false;$('#subtitle-request-abort').hidden=true;}
 };
-$('#subtitle-request-refresh').onclick=()=>run(loadSubtitleRequests,'#subtitle-request-message');
-const beforeRequestLoad=load;load=async function(){await beforeRequestLoad();try{await loadSubtitleRequests();}catch(error){$('#subtitle-request-message').textContent=error.message;}};
-const beforeRequestLogout=logout;logout=function(){requestUploadAbort?.abort();requestDialog.close();closeRequestDelete(false);approvalRequest=null;subtitleRequests=[];showDeletedSubtitleRequests=false;$('#subtitle-request-list').replaceChildren();$('#subtitle-request-form').reset();requestStatus('');$('#subtitle-request-message').textContent='';beforeRequestLogout();};$('#logout').onclick=logout;
-setInterval(()=>{if(document.visibilityState==='visible'&&data?.me&&!requestDialog.open&&subtitleRequests.some(r=>['uploading','pending'].includes(r.state)))loadSubtitleRequests().catch(()=>{});},30000);
+$('#subtitle-request-refresh').onclick=()=>readRequestList();
+requestPanel.addEventListener('toggle',()=>maybeReadRequests(true));
+document.addEventListener?.('visibilitychange',()=>maybeReadRequests(true));
+if(focusedIntake)requestPanel.open=true;
+const beforeRequestLoad=load;
+load=async function(){await beforeRequestLoad();await maybeReadRequests(true);};
+const beforeRequestLogout=logout;
+logout=function(){
+ invalidateRequestList();
+ requestFlight=null;
+ focusedIntake=null;
+ requestPanel.open=false;
+ showRequestSync();
+ requestUploadAbort?.abort();requestDialog.close();closeRequestDelete(false);approvalRequest=null;subtitleRequests=[];showDeletedSubtitleRequests=false;$('#subtitle-request-list').replaceChildren();$('#subtitle-request-form').reset();requestStatus('');$('#subtitle-request-message').textContent='';beforeRequestLogout();};$('#logout').onclick=logout;
+setInterval(()=>maybeReadRequests(),requestReadInterval);
 
 async function renderAutoPolicyPanel(){
  const body=document.querySelector('#subtitle-auto-policy-body');

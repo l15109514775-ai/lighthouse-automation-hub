@@ -18,7 +18,7 @@ python run_offline_tests.py</code></pre>
 <p>在 Windows 上改用 <code>python run_offline_tests.py --windows-adapter</code>。其输出会明确记录跳过项和持久性验证限制。没有中文字体时，字体相关测试可能跳过；Linux 完整验收应安装中文字体后再跑。</p>
 <p>测试模拟网络和费用请求，使用虚构凭据，不应拿真实模型 Key 运行测试。不要将 <code>.env</code>、截图、模型文件或实际稿件提交进仓库。</p>
 <h2>数据库修改</h2>
-<p><code>database/migrations.json</code> 是安装顺序的唯一清单。新迁移写成独立文件，先使用隔离数据库测试。不要改正在运行的生产数据去验证越权、删除和并发行为。</p>
+<p><code>database/migrations.json</code> 固定基础安装顺序。完整工作台另按 tools/workbench_modules.py 指定的末版加载后续迁移。新迁移写成独立文件，先使用隔离数据库测试。不要改正在运行的生产数据去验证越权、删除和并发行为。</p>
 <p>至少覆盖：匿名与普通成员权限、跨项目读写、本人交付限制、自审限制、身份撤销、重复审核、文件归属、精确清理、请求结果不确定和重复通知。</p>
 <p>数据库函数使用固定 <code>search_path</code>，对执行权限显式授权/撤销，不能依赖前端隐藏按钮。更改 <code>SECURITY DEFINER</code> 函数、RLS、网关 scope 或永久删除能力都应单独审查。</p>
 <h2>本次整理中的代码调整</h2>
