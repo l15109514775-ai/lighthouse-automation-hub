@@ -92,6 +92,13 @@ class MachineTweetsV2(MachineTweets):
         if role not in self.node_roles:raise HubError('MACHINE_V2_NODE_ROLE_INVALID')
         contract=self.model_contract_version
         suffix=':revision-1' if revision_context is not None else ''
+        if (revision_context is not None and self.version=='machine-tweet-v4-api-relations'
+                and contract=='model-text-contract-v7'):
+            from .model_revision import honorific_slot, honorific_suffix
+            correction=honorific_slot(self.store,parent,role,source,revision_context,suffix)
+            if correction:
+                contract=correction
+                suffix=honorific_suffix(contract)
         if role=='quote_origin' and parent['result'].get('animation_correction_v9'):
             if revision_context is not None:raise HubError('MODEL_REVISION_LIMIT_REACHED')
             from .machine_tweets import active_backfill
@@ -134,6 +141,11 @@ class MachineTweetsV2(MachineTweets):
         index=entry.get('revision_index',0)
         if type(index) is not int or index not in (0,1):raise HubError('MODEL_REVISION_LIMIT_REACHED')
         child=self.store.get(entry['job_id']);suffix=':revision-1' if index else ''
+        if child and child['result'].get('translation_contract_version') in ('model-text-contract-v10','model-text-contract-v11'):
+            if index!=1 or self.version!='machine-tweet-v4-api-relations':
+                raise HubError('MACHINE_V2_MODEL_INPUT_CHANGED')
+            from .model_revision import honorific_suffix
+            suffix=honorific_suffix(child['result']['translation_contract_version'])
         if child and child['result'].get('translation_contract_version')=='model-text-contract-v9':
             if (index or node['role']!='quote_origin' or not parent['result'].get('animation_correction_v9')
                     or not node['source'].get('animated_context')):raise HubError('MACHINE_V2_MODEL_INPUT_CHANGED')

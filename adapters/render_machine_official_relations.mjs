@@ -199,7 +199,7 @@ for(const [index,{post:p,field}]of posts.entries()){
  }
  const assessment=m.assessment;
  if((m.contract_version==='model-text-contract-v9'?
-     role!=='quote_origin'||!source.animated_context:!['model-text-contract-v7'].includes(m.contract_version))||m.version!=='machine-render-model-evidence-api-v2'||m.evidence_kind!==s.evidence_kind||m.human_review!==false||m.post_id!==p.id||
+     role!=='quote_origin'||!source.animated_context:!['model-text-contract-v7','model-text-contract-v10','model-text-contract-v11'].includes(m.contract_version))||m.version!=='machine-render-model-evidence-api-v2'||m.evidence_kind!==s.evidence_kind||m.human_review!==false||m.post_id!==p.id||
   m.source_evidence_sha256!==t.source_evidence.sha256||m.translation_sha256!==sha256(p.translation)||
   assessment?.version!=='model-receipt-v1'||assessment.human_review!==false||assessment.proof_integrity_passed!==true||
   assessment.separate_requests_verified!==true||assessment.qa_recommends_pass!==true||

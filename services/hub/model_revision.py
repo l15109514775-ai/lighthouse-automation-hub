@@ -8,7 +8,7 @@ import re
 import uuid
 
 from .errors import HubError
-from .model_contract import V6,V7,REVISION_CONTRACTS
+from .model_contract import V6,V7,V10,V11,REVISION_CONTRACTS
 
 VERSION='model-translation-revision-v1'
 CONTRACT='model-text-contract-v5'
@@ -40,6 +40,9 @@ def _node(store,job,parent_job_id,role,source,*,revised):
         if role not in (('post','parent','quote','quote_origin') if parent_policy=='machine-tweet-v4-api-relations' else ('post','parent')):_invalid()
         expected_policy=parent_policy if parent_policy in ('machine-tweet-v3-api','machine-tweet-v4-api-relations') else POLICY
         suffix=':revision-1' if revised else ''
+        if job and job['result'].get('translation_contract_version') in (V10,V11):
+            if not revised or parent_policy!='machine-tweet-v4-api-relations':_invalid()
+            suffix=honorific_suffix(job['result']['translation_contract_version'])
         if (not job or job['source_platform']!='machine_model' or job['job_type']!='machine_translation_node' or
                 job['policy_version']!=expected_policy or job['source_id']!=parent_job_id+':'+role+suffix or
                 job['state'] not in ('upload_pending','completed','failed') or job['payload']!=source or
@@ -116,6 +119,7 @@ def validated_revision_context(store,job):
         if revision is None:
             # A canonical revision slot cannot lose its context and become a
             # second base request merely by removing a mutable result field.
+            if current['result'].get('translation_contract_version') in (V10,V11):_invalid()
             if (current['source_platform']=='machine_model' and ':revision-' in current['source_id']):_invalid()
             return None
         if (not isinstance(revision,dict) or set(revision)!=FIELDS or revision.get('version')!=VERSION or
@@ -131,7 +135,51 @@ def validated_revision_context(store,job):
         if contract==V7 and store.get(parent)['policy_version'].split(':',1)[0]!='machine-tweet-v4-api-relations':_invalid()
         if revision['previous_model_job_id']==current['job_id']:_invalid('MODEL_REVISION_LIMIT_REACHED')
         basis,context=_base_pair(store,revision['previous_model_job_id'],parent_job_id=parent,role=role,
-            source=current['payload'],required_contract=contract)
+            source=current['payload'],required_contract=V7 if contract in (V10,V11) else contract)
+        if contract in (V10,V11) and not honorific_issue(context,current['payload']):_invalid()
         if basis!=revision:_invalid('MODEL_REVISION_BASIS_CHANGED')
         return context
     except (ValueError,TypeError,KeyError,AttributeError):_invalid()
+
+def honorific_issue(context,source):
+    """Only an explicit span from independent QA can select the new revision."""
+    text=source['post']['text']
+    return any('さん' in item['source_span'] and item['source_span'] in text
+               for item in context['quality_issues'])
+
+
+def honorific_slot(store,parent,role,source,basis,legacy_suffix):
+    """Keep a bound revision pinned, including failed or uncertain submissions."""
+    if 'さん' not in source['post']['text']:
+        return False
+    expected,context=_base_pair(store,basis['previous_model_job_id'],parent_job_id=parent['job_id'],
+        role=role,source=source,required_contract=V7)
+    if basis!=expected:_invalid('MODEL_REVISION_BASIS_CHANGED')
+    if not honorific_issue(context,source):
+        return False
+    prefix=parent['job_id']+':'+role
+    # New revisions use the latest wording. A pre-existing slot is immutable
+    # and takes priority unless maintenance explicitly bound a verified rejection.
+    for suffix,pin in ((legacy_suffix,None),(honorific_suffix(V10),V10)):
+        matches=store.query("SELECT job_id FROM jobs WHERE source_platform='machine_model' AND source_id=?",
+                            (prefix+suffix,))
+        if not matches:continue
+        if len(matches)!=1:_invalid()
+        prior=store.get(matches[0]['job_id'])
+        if not store.query("SELECT 1 FROM audit WHERE principal='maintenance' AND action='honorific_revision_recovery' AND target=? AND outcome=?",
+                           (parent['job_id'],prior['job_id'])):
+            return pin
+        if (prior['state']!='failed' or prior['error_code']!='MACHINE_TRANSLATION_CHECK_FAILED' or
+                prior['payload']!=source or prior['result'].get('translation_revision')!=basis or
+                (not pin and prior['result'].get('translation')!=context['previous_translation']) or
+                store.query("SELECT 1 FROM api_calls WHERE job_id=? AND state IN ('unknown','reserved')",(prior['job_id'],))):
+            _invalid()
+        from .model_receipts import ModelReceipts
+        proof=ModelReceipts(store).assess(prior,prior['result']['translation'])
+        if not (proof['proof_integrity_passed'] and proof['live_transport_verified'] and
+                proof['separate_requests_verified'] and proof['qa_recommends_pass'] is False):_invalid()
+    return V11
+
+
+def honorific_suffix(version):
+    return {V10:':v10:revision-1', V11:':v11:revision-1'}[version]

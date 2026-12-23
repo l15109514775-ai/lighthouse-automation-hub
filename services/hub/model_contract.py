@@ -11,9 +11,11 @@ V4='model-text-contract-v4'
 VERSION='model-text-contract-v5'
 V6='model-text-contract-v6'
 V7='model-text-contract-v7'
-REVISION_CONTRACTS=(VERSION,V6,V7)
+V10='model-text-contract-v10'
+V11='model-text-contract-v11'
+REVISION_CONTRACTS=(VERSION,V6,V7,V10,V11)
 V9='model-text-contract-v9'
-SUPPORTED_CONTRACTS=('model-text-contract-v1',V2,V3,V4,VERSION,V6,V7,V9)
+SUPPORTED_CONTRACTS=('model-text-contract-v1',V2,V3,V4,VERSION,V6,V7,V9,V10,V11)
 
 
 def strict_json(data):
@@ -62,6 +64,25 @@ def parse_response(envelope,phase,style):
 def payload_for(phase,source,translation,style,model,maximum,*,contract=VERSION,revision=None):
     if phase not in ('translation','quality'):raise HubError('MODEL_PHASE_INVALID',review=True)
     if contract not in SUPPORTED_CONTRACTS:raise HubError('MODEL_CONTRACT_UNSUPPORTED',review=True)
+    if contract in (V10,V11):
+        # Derive the correction from the original request. Never send the
+        # diagnosis, the previous translation or these hints to independent QA.
+        body=payload_for(phase,source,translation,style,model,maximum,contract=V7,revision=revision)
+        if phase=='translation':
+            hint=(' 本次修订请核实姓名后的敬称「さん」。不要把它当成可省略的符号。'
+                  '尤其作者郑重称呼自己、给自己道贺时，保留第三人称和俏皮语气，'
+                  '可用“恭喜某某小姐”等自然中文，性别或称谓不确定时可保留原敬称。'
+                  '不要把普通词里的「さん」当敬称，不给标签、账号名添加敬称。'
+                  '校正有依据的遗漏后再返回完整译文，避免照抄存在遗漏的旧稿。')
+            if contract==V11:
+                hint=(' 逐项对照原文和校对指出的遗漏，保留姓名后的敬称「さん」和自称的俏皮语气。'
+                      '例如，在女性作者自贺生日的语境中，“○○さん本当におめでとう”可译为'
+                      '“○○小姐，真心祝你生日快乐”。保留姓名原文和表情，祝福只表达一次，'
+                      '不要用“恭喜你生日快乐”等重复搭配。请按原文判断具体场合，非生日时不要套用生日祝福。'
+                      '身份不明时可保留原敬称。不要改动标签、账号名或误拆普通词。')
+            if style=='openai_responses':body['instructions']+=hint
+            else:body['messages'][0]['content']+=hint
+        return body
     if contract==V9:
         # A single, owner-scoped correction for illustration captions. Keep
         # the independent quality request identical to the original rubric.

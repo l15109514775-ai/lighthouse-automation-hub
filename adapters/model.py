@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 from .http import ProviderHTTP
 from services.hub.db import encode
 from services.hub.errors import HubError
-from services.hub.model_contract import VERSION,V6,V7,V9,REVISION_CONTRACTS,SUPPORTED_CONTRACTS,strict_json,validate_value,parse_response,payload_for
+from services.hub.model_contract import VERSION,V6,V7,V9,V10,V11,REVISION_CONTRACTS,SUPPORTED_CONTRACTS,strict_json,validate_value,parse_response,payload_for
 from services.hub.model_receipts import ModelReceipts,digest
 from services.hub.model_revision import validated_revision_context
 from services.hub.model_profiles import ModelProfiles
@@ -39,7 +39,7 @@ class ModelAPI:
             contract=previous[0]['contract_version']
         elif contract is None:contract=VERSION
         if contract not in SUPPORTED_CONTRACTS:raise HubError('MODEL_CONTRACT_UNSUPPORTED',review=True)
-        if contract in (V6,V7,V9):
+        if contract in (V6,V7,V9,V10,V11):
             expected_policy='machine-tweet-v3-api' if contract==V6 else 'machine-tweet-v4-api-relations'
             parent=self.store.get(current['result'].get('parent_job_id'))
             if (current['source_platform']!='machine_model' or current['job_type']!='machine_translation_node' or
@@ -116,7 +116,7 @@ class ModelAPI:
             if unresolved or (old and old['state'] in ('dispatching','unknown')):
                 raise HubError('MODEL_RESULT_UNKNOWN_REVIEW_REQUIRED',review=True)
             if previous and previous['state']=='done':cached=True
-            elif old and old['state']=='done' and spec['contract_version'] not in (V6,V7,V9):legacy=old['response']
+            elif old and old['state']=='done' and spec['contract_version'] not in (V6,V7,V9,V10,V11):legacy=old['response']
             else:db.execute('INSERT OR REPLACE INTO model_requests VALUES(?,?,NULL,NULL)',(spec['request_key'],'dispatching'))
         if cached:return self.receipts.verify(spec)[0]
         if legacy is not None:

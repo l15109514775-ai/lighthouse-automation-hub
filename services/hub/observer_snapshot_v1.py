@@ -45,7 +45,7 @@ PERIODIC = {'x_discovery', 'youtube_discovery', 'youtube_feed', 'youtube_live_mo
             'maintenance', 'backup', 'cleanup', 'bilibili_token_check', 'tweet_machine_reconcile',
             'tweet_web_reconcile', 'bilibili_reconcile'}
 TRANSLATION_SOURCE = re.compile(
-    r'^(?P<parent>[a-f0-9-]{36}):(?P<role>[A-Za-z0-9_.-]{1,64})(?P<edition>:v[89])?(?::revision-(?P<index>[1-9][0-9]{0,3}))?$')
+    r'^(?P<parent>[a-f0-9-]{36}):(?P<role>[A-Za-z0-9_.-]{1,64})(?P<edition>:v(?:[89]|1[01](?=:revision-1$)))?(?::revision-(?P<index>[1-9][0-9]{0,3}))?$')
 CN = timezone(timedelta(hours=8), 'Asia/Shanghai')
 
 
@@ -638,8 +638,9 @@ def published_translation_successor(db, row, tables):
             base=parent+':'+role
             if not db.execute("""SELECT 1 FROM jobs WHERE job_id=? AND source_platform='machine_model'
                     AND job_type='machine_translation_node' AND state='completed' AND stage='model_receipts_verified'
-                    AND source_id IN (?,?,?,?,?) AND policy_version=?""",
-                    (selected,base,base+':revision-1',base+':v8',base+':v8:revision-1',base+':v9',row['policy_version'])).fetchone():
+                    AND source_id IN (?,?,?,?,?,?,?) AND policy_version=?""",
+                    (selected,base,base+':revision-1',base+':v8',base+':v8:revision-1',base+':v9',
+                     base+':v10:revision-1',base+':v11:revision-1',row['policy_version'])).fetchone():
                 return False
         receipt=db.execute("""SELECT p.platform,p.state,p.external_id,p.external_url FROM publications p
             JOIN jobs j ON j.job_id=p.job_id WHERE j.job_id=? AND p.source_platform='x' AND j.source_id=p.source_id

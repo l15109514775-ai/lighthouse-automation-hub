@@ -390,3 +390,24 @@ def test_resolution_never_leaks_noncanonical_or_credentialed_urls(owned):
     assert item['supersession_complete'] is False and item['published_url'] is None
     assert base in {j['job_id'] for j in result['failures']}
     assert secret not in encoded(result) and secret not in encoded(item)
+
+
+@pytest.mark.parametrize("suffix,publication_state,expected", [
+    (":v11:revision-1", "completed", False),
+    (":v10:revision-1", "completed", False),
+    (":v11:revision-1", "publish_unknown", True),
+    (":v12:revision-1", "completed", True),
+    (":v11:revision-2", "completed", True),
+])
+def test_published_honorific_successor_requires_receipt_and_exact_slot(
+        owned, suffix, publication_state, expected):
+    parent, base, selected = bind_translation(owned, role="parent", revision_suffix=suffix,
+                                             publication_state=publication_state)
+    db = owned['db']
+    db.execute("UPDATE jobs SET source_id=? WHERE job_id=?",
+               (parent+":parent:v8:revision-1",base))
+    result = {"machine_model_resolution":{"parent":{"selected_model_job_id":selected}}}
+    db.execute("UPDATE jobs SET result=? WHERE job_id=?", (encoded(result),parent))
+    snap = collect(owned)
+    assert (base in {r["job_id"] for r in snap["failures"]}) == expected
+    assert db.execute("SELECT state FROM jobs WHERE job_id=?", (base,)).fetchone()[0]=="failed"

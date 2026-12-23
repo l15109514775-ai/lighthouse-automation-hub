@@ -133,7 +133,7 @@ class MachineTweetsAPIReference(MachineTweetsAPI):
         proof,quality=super()._model_proof(parent,node,entry)
         child=self._node_job(parent,node,entry)
         rows=[self.store.query('SELECT contract_version FROM model_call_receipts WHERE request_key=?',(key,)) for key in proof['request_keys']]
-        if (child['result'].get('translation_contract_version') not in (self.model_contract_version,'model-text-contract-v9') or len(rows)!=2 or
+        if (child['result'].get('translation_contract_version') not in (self.model_contract_version,'model-text-contract-v9','model-text-contract-v10','model-text-contract-v11') or len(rows)!=2 or
                 any(len(r)!=1 or r[0]['contract_version']!=child['result']['translation_contract_version'] for r in rows)):
             raise HubError('MACHINE_REFERENCE_MODEL_CONTRACT_REQUIRED')
         return proof,quality

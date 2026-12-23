@@ -99,6 +99,30 @@ async function invoke(name,mixed,change=()=>{}){
   {cwd:repo,env:{...process.env,TEMP:out,TMP:out,TMPDIR:out},timeout:150000,maxBuffer:200000});}catch(e){result=e;}
  return {result,output:path.join(dir,'rendered/machine-render-api-v2-result.json'),roles,input};
 }
+if(process.env.TEST_HONORIFIC_RENDER==='1'){
+ for(const [edition,quality,accept] of [[11,true,true],[11,false,false],[12,true,false]]){
+  const check=await invoke('honorific-'+edition+'-'+quality,true,async({entries})=>{
+   const ref=entries.find(x=>x.field==='post.parent').model_evidence;
+   const value=JSON.parse(await fs.readFile(ref.file));
+   value.contract_version='model-text-contract-v'+edition;
+   value.assessment.qa_recommends_pass=quality;
+   ref.sha256=(await json(ref.file,value)).sha256;
+  });
+  if(accept){
+   assert.equal(check.result.code,undefined,check.result.stderr);
+   const report=JSON.parse(await fs.readFile(check.output));
+   assert.deepEqual(report.layout.cards,['post','parent','quote']);
+   assert(Object.values(report.checks).every(Boolean));
+   assert.equal(report.publication_authorized,false);
+  }else{
+   assert.notEqual(check.result.code,undefined);
+   assert(String(check.result.stderr).includes('MACHINE_OFFICIAL_MODEL_BINDING_INVALID'));
+   await assert.rejects(fs.stat(check.output),{code:'ENOENT'});
+  }
+ }
+ console.log('honorific-render-ok');
+ process.exit(0);
+}
 if(process.env.TEST_EXTENDED_GRAPH==='1'){
  const animated=await invoke('animation-context',true);
  assert.equal(animated.result.code,undefined,animated.result.stderr);
