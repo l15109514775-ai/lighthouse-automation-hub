@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 组员、没有部署权限的维护者 | 使用组长提供的工作台地址。要核查开源包时执行下方 `--check` | 不需要 CloudBase 凭据，也不用填写组长身份 |
 | 维护基础版本的管理员 | [原安装器](../tools/configure.py) | 保留 [32 个基础迁移](../database/migrations.json)，截止 049，生成 `database/INSTALL_ALL.sql` |
-| 在全新空环境安装完整工作台的管理员 | [完整包生成器](../tools/workbench_modules.py) | 基础清单按原顺序，加上 050 至明确指定的末版。到 079 共 62 个文件 |
+| 在全新空环境安装完整工作台的管理员 | [完整包生成器](../tools/workbench_modules.py) | 基础清单按原顺序，加上 050 至明确指定的末版。到 082 共 65 个文件 |
 | 已有项目、已有数据的管理员 | 按现有升级流程逐项审阅差异 | 禁止在已有环境执行任何首装包。先核对该环境的真实函数定义、授权、登记与回滚资料 |
 
 基础安装不含自动审批、成品投稿、动态等后续模块。基础和完整两份首装 SQL **只能选一份**，不能先装基础再执行完整包。
@@ -18,14 +18,14 @@
 使用 Python 3.12 或更高版本。只检查源码顺序和 SQL 事务边界时不需要 Node、网络或本机配置。
 
 ```sh
-python -B tools/workbench_modules.py --check --through 079
+python -B tools/workbench_modules.py --check --through 082
 ```
 
 有 Node.js 22 和仓库锁定的测试依赖时，可以补做隔离安装验证。首次在干净检出中安装依赖用 `npm ci --ignore-scripts`，该准备步骤可能访问公共软件源。依赖已经安装时可直接运行下列离线命令。
 
 ```sh
 node tests/database/installer.mjs
-node tests/database/workbench-install.mjs --through 079
+node tests/database/workbench-install.mjs --through 082
 ```
 
 这些测试使用本机内存 PostgreSQL 兼容环境和合成身份。完整包测试检查缺号、重复、已有数据、临近提交时的故障回滚、重复设置组长、素材域名、行级安全以及逐个迁移和整包安装的结构与授权差异。模拟环境不检验 CloudBase 托管权限、实际身份系统、对象上传或真实浏览器投稿。
@@ -36,6 +36,24 @@ node tests/database/workbench-install.mjs --through 079
 
 078 只给已有文字提交人员相同业务范围内的幂等入口。逆迁移保留私有回执，已确认版本不删除。退回前先切回相容页面，核对尚未确认的提交。079 与投稿消费者配套，详见[升级与回退](../../docs/workbench-overview.md)。工作台不应由未验证的旧后台直接跨版本部署。
 
+## 旧工作台继续升级至 082
+
+| 迁移 | 操作窗口与验证 |
+| --- | --- |
+| 080 | 看板首屏保持原项目范围。先安装分页读取接口，再更换页面。测试超过 400 项、同刻创建、撤权、乱序和项目切换 |
+| 081 | 暂停唯一 OA 发布消费者，复核云端 processing、publishing、本地未结算标记和旧稿。保存原函数与授权。新增私有回执表，对应截图修订号、源文件和草稿身份必须齐全。配套浏览器脚本和消费者须一同切换 |
+| 082 | 保持消费者暂停。撤权、停用和移入回收站应令在途旧授权失效，即使随后恢复权限。核对五个触发器及证据表的保护，确认未改写业务历史后再恢复唯一实例 |
+
+按顺序应用 [迁移](../database/migrations/) 与相应的 [逆迁移](../database/rollback/)。升级有冲突时保持原版本并核对实际生效对象。历史迁移登记可能包含逆迁移，禁止只按最大编号选择脚本。若回退到 082 以前，保持外发消费者暂停，逐项确认不存在已撤销后重新授权的旧尝试。私有证据表保留。
+
+在内存库用下列命令复测，这些命令不操作生产数据库。
+
+```sh
+node tests/database/board-paging.mjs
+node tests/database/oa-submission-receipts.mjs
+node tests/database/oa-revoked-attempts.mjs
+```
+
 ## 生成本机安装资料
 
 1. 从可信的干净检出准备 [示例配置](../config.example.json) 的本地副本。使用现有的非密钥环境字段。不要写登录密码、令牌、Cookie 或真实 API Key。组长认证主体和实际环境地址也应留在受保护的本机目录。
@@ -44,7 +62,7 @@ node tests/database/workbench-install.mjs --through 079
 
 ```sh
 python -B tools/configure.py --config config.local.json --out build/private-web-build
-python -B tools/workbench_modules.py --through 079 --config config.local.json --out build/private-db-build
+python -B tools/workbench_modules.py --through 082 --config config.local.json --out build/private-db-build
 ```
 
 网站和执行程序来自 `build/private-web-build/`。数据库只使用 `build/private-db-build/` 下的文件。

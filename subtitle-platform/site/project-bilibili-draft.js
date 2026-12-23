@@ -29,10 +29,19 @@
      const load=document.createElement('button');load.type='button';load.textContent='查看投稿页与发布状态';li.append(' ',load);
      load.onclick=()=>run(async()=>{
       const review=await rpc('st_submission_review',{p_id:item.id});session.check();
-      if(!li.isConnected)return;
+      if(!opened.active()||!li.isConnected||!$('#task-dialog').open)return;
       li.querySelector('.review')?.remove();const block=document.createElement('div');block.className='review';li.append(block);
-      const labels={review:'待发布人员复核',approved:'已确认，等待服务器投稿',publishing:'正在投稿',submitted:'B 站已收到投稿',unknown:'投稿结果待核对，请勿重复投稿',blocked:'投稿前检查未通过，需要核对'};
-      block.textContent=labels[review.state]||'暂无可复核截图';if(!review.image)return;
+      const labels={review:'待发布人员复核',approved:'已确认，等待服务器投稿',publishing:'正在投稿',submitted:'已提交，审核和公开状态请以 B 站为准',unknown:'投稿结果待核对，请勿重复投稿',blocked:'投稿前检查未通过，需要核对'};
+      block.textContent=labels[review.state]||'暂无可复核截图';
+      if(review.state==='submitted'){
+       if(typeof review.bvid==='string'&&/^BV[A-Za-z0-9]{10}$/.test(review.bvid)){
+        const anchor=document.createElement('a');
+        anchor.href='https://www.bilibili.com/video/'+review.bvid;
+        anchor.textContent=review.bvid;anchor.target='_blank';anchor.rel='noopener noreferrer';
+        block.append(' ',anchor);
+       }else block.append(' · 暂无已核实的 BV 号，请勿重复投稿');
+      }
+      if(!review.image)return;
       const img=document.createElement('img');img.alt='B 站投稿页面截图，点击可放大';img.style.cssText='display:block;max-width:100%;cursor:zoom-in';
       img.src='data:image/jpeg;base64,'+review.image;block.append(img);
       img.onclick=()=>{const d=document.createElement('dialog'),big=img.cloneNode();big.style.cssText='width:auto;max-width:none';d.style.cssText='max-width:95vw;max-height:90vh;overflow:auto';const close=document.createElement('button');close.textContent='关闭大图';close.onclick=()=>d.close();d.append(close,big);panel.append(d);d.onclose=()=>d.remove();d.showModal();};

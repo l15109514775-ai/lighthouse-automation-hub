@@ -103,6 +103,24 @@ class Signal:
         return hashlib.sha256(json.dumps([self.category,self.queue,self.code,self.resource]).encode()).hexdigest()
 
 
+@dataclass(frozen=True)
+class _OASuccess:
+    category: str
+    at: int
+
+
+def _oa_recoveries(db, live, observed, at):
+    # Re-reading a previous success, including one from before an authorization
+    # failure, must not satisfy the two-snapshot recovery rule.
+    for signal in live:
+        if signal.category.startswith('oa:'):
+            need(signal.action == 'notify_only', 'BAD_SIGNAL')
+            db.execute("""INSERT INTO sensors(name,at) VALUES(?,?)
+                          ON CONFLICT(name) DO UPDATE SET at=max(at,excluded.at)""", (signal.category, at))
+    return {s.category for s in observed if isinstance(s, _OASuccess) and s.at <= at
+            and db.execute('SELECT 1 FROM sensors WHERE name=? AND at<?', (s.category, s.at)).fetchone()}
+
+
 class Journal:
     """Claim in an immediate local transaction. A crash after claim never replays the action."""
     def __init__(self,path):
@@ -145,6 +163,7 @@ class Journal:
                     db.rollback()
                     return False
                 db.execute("INSERT OR REPLACE INTO sensors VALUES('snapshot',?)",(sample_at,))
+            oa_recovered = _oa_recoveries(db, live.values(), observed, sample_at or now)
             for row in db.execute("SELECT * FROM incidents WHERE closed IS NULL").fetchall():
                 ident,action=row['id'],row['action']
                 if row['state']=='running':
@@ -153,7 +172,9 @@ class Journal:
                     self._attention(db,row,now)
                 if row['key'] in live:
                     continue
-                if row['category'] not in observed and row['key'] not in observed:
+                seen = (row['category'] in oa_recovered if row['category'].startswith('oa:') else
+                        row['category'] in observed or row['key'] in observed)
+                if not seen:
                     db.execute('UPDATE incidents SET misses=0,samples=0 WHERE id=?',(ident,))
                     continue
                 if now-row['last_seen'] < 20:
@@ -286,6 +307,71 @@ class Journal:
                     item['attention_id']=notice
             return dict(version=1,generated_at=now,incidents=payload,events=events[::-1],recent=recent)
 
+
+def _shanghai_signals(source, generated, now):
+    """Read the raw collector format. A fresh envelope cannot refresh a lane."""
+    if not isinstance(source, dict) or source.get('availability') != 'current':
+        return
+    at, checks = source.get('as_of'), source.get('checks')
+    if type(at) is not int or not 0 < at <= generated or now-at > 900 or not isinstance(checks, dict):
+        return
+    for lane, period, offset in (('subtitle', 14400, 10), ('cleanup', 43200, 60)):
+        item = checks.get(lane)
+        if not isinstance(item, dict) or item.keys() != {
+                'state', 'sampled_at', 'last_observed_at', 'last_failure_at', 'failed_slots'}:
+            continue
+        sampled, slots = item['sampled_at'], item['failed_slots']
+        positive, negative = item['last_observed_at'], item['last_failure_at']
+        if (type(sampled) is not int or not 0 < sampled <= at or now-sampled > 900
+                or type(slots) is not int or not 0 <= slots <= 2048
+                or any(type(t) is not int or not 0 < t <= sampled for t in (positive, negative) if t is not None)):
+            continue
+        category, state = 'oa:'+lane, item['state']
+        good, bad = positive or 0, negative or 0
+        latest = max(good, bad)
+        shift = 8*3600 - offset
+        due = ((latest+shift)//period + 1)*period - shift
+        if state == 'inactive' and lane == 'subtitle':
+            yield Signal(category, 'OA_POLL_INACTIVE', 'system', lane)
+        elif not latest or now > due+900:
+            if latest and state == 'overdue' and lane == 'subtitle' and sampled > due+900:
+                yield Signal(category, 'OA_POLL_OVERDUE', 'system', lane)
+        elif state in ('failed', 'repeated_failure') and bad >= good and slots:
+            code = 'OA_SUBTITLE_FAILED' if lane == 'subtitle' else 'OA_RETENTION_FAILED'
+            yield Signal(category, code, 'system', lane)
+        elif state in ('sleeping', 'due') and good > bad and not slots:
+            yield _OASuccess(category, good)
+
+
+def _tokyo_signals(source, generated, now):
+    """Fixed local lanes only. Never copy worker error text or infer a successful publication."""
+    if not isinstance(source, dict):
+        return
+    slot = int(now)//14400 * 14400
+    for lane, limit in (('draft', 5400), ('dynamic', 900), ('review', 900)):
+        item = source.get(lane)
+        if not isinstance(item, dict) or item.keys() != {
+                'version', 'lane', 'state', 'code', 'started_at', 'finished_at', 'last_success_at'}:
+            continue
+        started, finished, success = item['started_at'], item['finished_at'], item['last_success_at']
+        state, code = item['state'], item['code']
+        if (type(item['version']) is not int or item['version'] != 1 or item['lane'] != lane
+                or started is None or any(type(t) is not int or not 0 < t <= generated
+                                          for t in (started, finished, success) if t is not None)
+                or (state == 'running') != (finished is None)
+                or finished is not None and (finished < started or finished < slot)
+                or state != 'succeeded' and success is not None and success > started):
+            continue
+        category = 'oa:'+lane
+        if state == 'succeeded' and code == 'NONE' and success == finished:
+            yield _OASuccess(category, success)
+        elif state == 'running' and code == 'NONE' and limit < now-started < 14400:
+            yield Signal(category, f'OA_TOKYO_{lane.upper()}_OVERDUE', 'system', lane)
+        elif (state == 'auth_failed' and code == 'AUTH' or
+              state in ('failed', 'unresolved') and code in ('INTENT','TRANSPORT','INTERNAL','RECEIPT','LOCK')):
+            yield Signal(category, f'OA_TOKYO_{lane.upper()}_{state.upper()}', 'system', lane)
+
+
 def derive(snapshot,now,facts):
     """Build only typed signals. A missing queue or sample never clears a remote hold."""
     alerts=[]
@@ -295,6 +381,12 @@ def derive(snapshot,now,facts):
             not valid_time(snapshot.get('generated_at')) or not 0<=now-snapshot['generated_at']<=120):
         return [Signal('observer','STALE_OBSERVER','system','observer','restart_observer')],{'observer'}
     observed.add('observer')
+    for field, signals in (('oa_health', _shanghai_signals), ('oa_tokyo', _tokyo_signals)):
+        for signal in signals(snapshot.get(field), snapshot['generated_at'], now):
+            if isinstance(signal, _OASuccess):
+                observed.add(signal)
+            else:
+                alerts.append(signal)
     if all(facts['unhealthy'].get(role) is not None for role in ACTIONS if role!='observer'):
         observed.add('workers')
     for role,queue in [('acquisition','video'),('publication','video'),('scheduler','system'),

@@ -34,11 +34,11 @@
 
 ```bash
 npm ci --ignore-scripts
-python -B tools/workbench_modules.py --check --through 079
+python -B tools/workbench_modules.py --check --through 082
 npm test
 python -B tools/check_release.py
 ```
 
-[完整安装指南](docs/workbench-install.md)说明基础版与完整工作台的差别。完整首装包含 62 个 SQL 文件。两类首装包均只供空环境使用。**已有数据库不要运行首装包。** 从旧版迁入时，先查[来源与同号迁移](legacy/README.md)，再核对当前函数、权限、外部存储与使用中的消费者。
+[完整安装指南](docs/workbench-install.md)说明基础版与完整工作台的差别。完整首装包含 65 个 SQL 文件。两类首装包均只供空环境使用。**已有数据库不要运行首装包。** 从旧版迁入时，先查[来源与同号迁移](legacy/README.md)，再核对当前函数、权限、外部存储与使用中的消费者。
 
 [运维边界](../docs/workbench-overview.md) · [开发与测试](docs/开发与测试.md) · [贡献方式](CONTRIBUTING.md) · [源码清单](SOURCE_MANIFEST.json) · [安全说明](SECURITY.md) · [许可](LICENSE)

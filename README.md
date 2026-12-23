@@ -53,7 +53,7 @@ CloudBase 保存团队协作记录、授权和业务结果。自动化服务用 
 ```bash
 cd subtitle-platform
 npm ci --ignore-scripts
-python -B tools/workbench_modules.py --check --through 079
+python -B tools/workbench_modules.py --check --through 082
 npm test
 python -B tools/check_release.py
 ```

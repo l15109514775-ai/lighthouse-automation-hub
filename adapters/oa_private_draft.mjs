@@ -352,11 +352,17 @@ try {
    const receipt=page.getByText(/^(投稿成功|投递成功|稿件投递成功)[！!]?$/).filter({visible:true});
    if(await submit.count()!==1||!await submit.isEnabled()||await receipt.count())throw Error('submit_unavailable');
    await guard();await verifyMetadata();
+   await requireAbsent(dir,'submitted.json');
+   const attemptPath=path.join(dir,'publication-pending.json');
+   const attempt=await fs.readFile(attemptPath,'utf8');
+   if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(attempt))throw Error('invalid_oa_attempt');
+   const intent={version:2,attempt,revision:process.argv[4]};
    await requireApproval('review',dir,process.argv[4]);
    await guard();await verifyMetadata();
    verifyDraftProof(spec,saved,page.url(),await checkRow());
    if(await receipt.count())throw Error('submit_unavailable');
-   await fs.writeFile(path.join(dir,'submit-intent'),new Date().toISOString(),{flag:'wx',mode:0o600});
+   if(attempt!==await fs.readFile(attemptPath,'utf8'))throw Error('oa_attempt_changed');
+   await fs.writeFile(path.join(dir,'submit-intent'),JSON.stringify(intent),{flag:'wx',mode:0o600,flush:true});
    const observed={click:'started',platform:null,successText:false};
    const responses=[],pending=[];
    function captureResponse(response){
@@ -397,7 +403,7 @@ try {
     await page.screenshot({path:path.join(dir,'submit-feedback.jpg'),type:'jpeg',fullPage:true,timeout:7000}).catch(()=>{});
     await fs.writeFile(path.join(dir,'submit-observation.json'),JSON.stringify(observed),{mode:0o600});
    }
-   await freshEvidence(dir,'submitted.json',submitEvidence(saved,responses,observed.successText));
+   await freshEvidence(dir,'submitted.json',{...intent,...submitEvidence(saved,responses,observed.successText)});
   }
  }else{
  const save=page.locator('span.submit-draft:visible').filter({hasText:/^\s*存草稿\s*$/});

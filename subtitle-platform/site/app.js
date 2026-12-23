@@ -6,15 +6,74 @@ let token=null,expires=0,data=null,project=null,currentTask=null,detail=null,vie
 function notify(message,error=false){$('#notice').textContent=message;$('#notice').classList.toggle('error',error)}
 async function request(path,body,auth=true){const session=SessionFence.capture();if(auth&&(!token||Date.now()>expires)){logout();throw Error('登录已过期，请重新登录')}const r=await fetch(BASE+path,{method:'POST',signal:session.signal,credentials:'omit',cache:'no-store',headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body)});const text=await r.text();session.check();let value;try{value=text?JSON.parse(text):null}catch{throw Error('服务返回异常，请稍后重试')}if(!r.ok||value?.error){if(r.status===401&&auth)logout();throw Error(value?.error_description||value?.message||value?.error?.message||'请求未完成，请检查权限或稍后重试')}return value}
 const rpc=(name,args={})=>request('/v1/rdb/rest/rpc/'+name,args);
-function logout(){boardRevision++;boardProject=null;dismissTask();SessionFence.clear();token=null;expires=0;data=null;project=null;currentTask=null;detail=null;$('#identity').textContent='尚未登录';$('#logout').hidden=true;$('#workspace').hidden=true;$('#login').hidden=false;$('#guide-view').hidden=true;$('#task-dialog').close();$('#create-dialog').close();$('#login-form').reset();$('#tasks').replaceChildren();$('#credits').replaceChildren();$('#contributions').replaceChildren();$('#member-list').replaceChildren();$('#versions').replaceChildren();$('#reviews').replaceChildren();$('#review-queue').replaceChildren();$('#project').replaceChildren();$('#stats').replaceChildren();$('#project-heading').textContent='每一份交付，都值得被看见。';$('#delivery-form').reset();$('#review-form').reset();notify('已退出本页，请使用开通的成员账号重新登录。')}
+function logout(){boardRevision++;boardProject=null;resetTaskPages();dismissTask();SessionFence.clear();token=null;expires=0;data=null;project=null;currentTask=null;detail=null;$('#identity').textContent='尚未登录';$('#logout').hidden=true;$('#workspace').hidden=true;$('#login').hidden=false;$('#guide-view').hidden=true;$('#task-dialog').close();$('#create-dialog').close();$('#login-form').reset();$('#tasks').replaceChildren();$('#credits').replaceChildren();$('#contributions').replaceChildren();$('#member-list').replaceChildren();$('#versions').replaceChildren();$('#reviews').replaceChildren();$('#review-queue').replaceChildren();$('#project').replaceChildren();$('#stats').replaceChildren();$('#project-heading').textContent='每一份交付，都值得被看见。';$('#delivery-form').reset();$('#review-form').reset();notify('已退出本页，请使用开通的成员账号重新登录。')}
 function who(id){return data?.members.find(m=>m.id===id)?.display_name||(data?.me.id===id?data.me.display_name:'成员')}
 function switchView(next){if(view!==next)dismissTask();view=next;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===view));$('#heading').textContent={board:'任务工作台',credits:'贡献与积分',members:'成员管理',guide:'使用说明'}[view];$('#guide-view').hidden=view!=='guide';$('#login').hidden=!!token||view==='guide';$('#workspace').hidden=!token||view==='guide';for(const n of ['board','credits','members'])$('#'+n+'-view').hidden=view!==n}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>switchView(b.dataset.view));$('#logout').onclick=logout;
 $('#login-form').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button');button.disabled=true;const f=new FormData(form);try{notify('正在登录并核对成员权限…');const s=await request('/auth/v1/signin',{username:f.get('username'),password:f.get('password')},false);form.reset();if(!s?.access_token)throw Error('未取得登录会话');token=s.access_token;expires=Date.now()+(Number(s.expires_in)||7200)*1000;await load();$('#logout').hidden=false;switchView('board');notify('已连接开发环境。提交、认领和审核会写入项目记录。')}catch(err){token=null;expires=0;form.reset();notify(err.message,true)}finally{button.disabled=false}};
 // Only the latest request may bind a board to the selected project.
 let boardRevision=0, boardProject=null;
+let taskPage=null;
+function pageControls(status=''){
+ const panel=$('#task-pagination');
+ if(!panel)return; // A cached copy of the previous HTML has no page controls.
+ panel.hidden=!taskPage?.cursor&&!status;
+ $('#load-more-tasks').hidden=!taskPage?.cursor;
+ $('#load-more-tasks').disabled=!!taskPage?.pending;
+ $('#task-page-message').textContent=status;
+}
+function resetTaskPages(){
+ taskPage=null;
+ pageControls();
+}
+if($('#load-more-tasks'))$('#load-more-tasks').onclick=loadMoreTasks;
+async function loadMoreTasks(){
+ const page=taskPage,board=data;
+ if(!page?.cursor||page.pending||!token||view!=='board'||$('#task-dialog').open||
+    page.revision!==boardRevision||boardProject!==project||page.project!==project||page.actor!==board?.me?.id)return;
+ const session=SessionFence.capture(),pending={},after=page.cursor;
+ page.pending=pending;
+ const current=()=>page===taskPage&&page.pending===pending&&board===data&&page.revision===boardRevision&&
+   boardProject===project&&page.project===project&&page.actor===data?.me?.id&&view==='board'&&
+   !session.signal?.aborted&&!$('#task-dialog').open;
+ pageControls('正在加载更多任务…');
+ let status='';
+ try{
+  const part=await rpc('st_board_page',{p_project:page.project,p_after:after,p_pinned:page.pinned});
+  if(!current())return;
+  session.check();
+  const rows=part?.tasks,cursor=part?.task_cursor;
+  if(part?.project_id!==page.project||part.after!==after||part.member_id!==page.actor||
+     part.owner!==board.me.owner||part.can_review!==board.can_review||part.can_manage!==board.can_manage||
+     !Array.isArray(rows)||rows.length>200||rows.some(t=>!t?.id||t.project_id!==page.project||t.deleted_at!=null||
+       typeof t.title!=='string'||!Object.hasOwn(states,t.state))||
+     new Set(rows.map(t=>t.id)).size!==rows.length||
+     (cursor!==null&&(rows.length!==200||cursor!==rows.at(-1).id||page.seen.has(cursor))))
+   throw Error('分页信息不一致');
+  // Opening a task via My Work may already have brought it into the board.
+  const known=new Set(board.tasks.map(t=>t.id));
+  const extra=rows.filter(t=>!known.has(t.id));
+  board.tasks.push(...extra);
+  page.cursor=cursor;
+  if(cursor)page.seen.add(cursor);
+  board.tasks_have_more=!!cursor;
+  const reviews=board.tasks.filter(t=>t.state==='submitted').length;
+  board.has_more=board.review_total>reviews;
+  status='已载入 '+board.tasks.length+' 项。'+(cursor?'搜索和筛选仅限已载入任务。':
+    board.tasks.length!==board.task_total||reviews!==board.review_total?'项目有变化，请刷新核对总数。':'已载入全部任务。');
+  renderTasks();
+ }catch{
+  if(current())status='无法加载更多任务，请检查项目权限或刷新看板后重试。';
+ }finally{
+  if(page===taskPage&&page.pending===pending){
+   page.pending=null;
+   pageControls(status);
+  }
+ }
+}
 async function load(){
  const revision=++boardRevision, requested=project, session=SessionFence.capture();
+ resetTaskPages();
  const current=()=>revision===boardRevision && requested===project && !session.signal?.aborted;
  if(boardProject!==requested){
   dismissTask();
@@ -38,6 +97,13 @@ async function load(){
  if(!next.me || next.tasks.some(t=>t.project_id!==selected))throw Error('项目数据不一致，请刷新后重试');
  project=boardProject=selected;
  data=next;
+ // Capture the original boundary and pinned old reviews before a task dialog
+ // can reorder the array. A pre-080 board never advertises a cursor.
+ if(next.tasks_have_more===true&&next.task_cursor&&next.task_cursor===next.tasks[199]?.id&&next.tasks.length<=400){
+  taskPage={revision,project:selected,actor:next.me.id,cursor:next.task_cursor,seen:new Set([next.task_cursor]),
+   pinned:next.tasks.slice(200).map(t=>t.id),pending:null};
+  pageControls('搜索和筛选仅限已载入任务。');
+ }
  $('#identity').textContent=data.me.display_name+(data.me.owner?' · 组长':'');
  $('#project').innerHTML='<option value="">请选择项目</option>'+data.projects.map(p=>`<option value="${esc(p.id)}">${esc(p.title)}</option>`).join('');
  $('#project').value=project||'';
@@ -69,7 +135,7 @@ function renderTasks(){
  $('#review-count').textContent=reviewTotal;
  $('#review-queue').innerHTML=queue.slice(0,8).map(t=>`<button class="queue-item" data-task="${esc(t.id)}"><span class="queue-type">${esc(kinds[t.kind]||'任务')}<span>待审核 ↗</span></span><strong>${esc(t.title)}</strong><span class="queue-detail">打开交付版本与审核记录 →</span></button>`).join('')||(partial?'<p>还有待审核任务，请刷新后查看。</p>':'<div class="queue-empty"><span aria-hidden="true">✓</span><strong>审核队列已清空</strong><p>有任务提交后，会显示在这里。</p></div>');
  if(partial)$('#review-queue').insertAdjacentHTML('beforeend',
-  `<p class="muted">待审核共 ${reviewTotal} 项，本页载入 ${queue.length} 项。处理后刷新可继续查看。</p>`);
+  `<p class="muted">待审核共 ${reviewTotal} 项，本页载入 ${queue.length} 项。${taskPage?.cursor?'点击“加载更多任务”继续查看。':'请刷新项目核对。'}</p>`);
  if(queue.length>8)$('#review-queue').insertAdjacentHTML('beforeend',`<button id="show-reviews" class="all-reviews">${partial?'查看本页':'查看全部'} ${queue.length} 项 →</button>`);
  if($('#show-reviews'))$('#show-reviews').onclick=()=>{$('#filter').value='submitted';$('#search').value='';renderTasks()};
  document.querySelectorAll('[data-task]').forEach(el=>{el.onclick=()=>run(()=>openTask(el.dataset.task))});
@@ -80,6 +146,10 @@ async function run(fn,target='#notice'){try{await fn()}catch(e){if(target==='#no
 let taskTicket=null, reviewBinding=null;
 const pendingReviews=new Set();
 function dismissTask(){
+ if(taskPage?.pending){
+  taskPage.pending=null;
+  pageControls();
+ }
  taskTicket=null;
  reviewBinding=null;
  currentTask=null;
@@ -242,10 +312,26 @@ $('#review-form').onsubmit=e=>{
 };
 async function refreshOpenTask(ticket,message){
  if(!ticket?.active()||!$('#task-dialog').open)return;
- await load();
+ const paged=!!taskPage;
+ const unavailable=expected=>{
+  if(taskTicket!==expected||project!==ticket.projectId||!$('#task-dialog').open)return;
+  dismissTask();
+  $('#task-dialog').close();
+  notify('操作已提交，无法重新打开任务，请刷新项目核对。',true);
+ };
+ try{await load();}catch(err){
+  if(!paged)throw err;
+  unavailable(ticket);
+  return;
+ }
  if(taskTicket!==ticket||project!==ticket.projectId||!$('#task-dialog').open)return;
+ if(data?.me?.id!==ticket.actor){unavailable(ticket);return;}
  ticket.check();
- const opened=await openTask(ticket.id);
+ // The refreshed 077 window may no longer include the task. The existing
+ // work-context RPC can reopen it, but a denied/removed task must stay closed.
+ const opening=openTask(ticket.id),refreshing=taskTicket;
+ let opened;
+ try{opened=await opening;}catch{unavailable(refreshing);return;}
  if(message&&opened?.active?.()&&$('#task-dialog').open)$('#dialog-message').textContent=message;
  return opened;
 }

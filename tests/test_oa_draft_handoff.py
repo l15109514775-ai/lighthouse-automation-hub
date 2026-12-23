@@ -87,3 +87,95 @@ def test_unwritable_health_path_does_not_block_consumption(app, capsys):
     app.run_cycles()
     assert calls == [1,1,1]
     assert 'OA_HEALTH_WRITE_FAILED' in capsys.readouterr().out
+
+
+def submission(app, bvid):
+    job, attempt = str(uuid.uuid4()), str(uuid.uuid4())
+    folder = app.STATE / job
+    folder.mkdir()
+    marker = folder / 'publication-pending.json'
+    app.durable(marker, attempt)
+    image = b'owned preview'
+    (folder / 'review.jpg').write_bytes(image)
+    intent = dict(version=2, attempt=attempt, revision=hashlib.sha256(image).hexdigest())
+    shared = dict(version=2, uid=app.UID, id=job, draftId='123', sha256='a'*64)
+    receipt = dict({**shared, **intent}, bvid=bvid, state='submitted', publiclyVerified=False)
+    for file, info in [('submit-intent',intent),('saved.json',dict(shared,state='saved')),('submitted.json',receipt)]:
+        app.durable(folder / file, json.dumps(info))
+    return marker, receipt
+
+
+@pytest.mark.parametrize('bvid',[None,'BV0123456789'])
+def test_review_ack_lost_can_settle_only_the_same_evidence(app,bvid):
+    marker, receipt = submission(app,bvid)
+    events = []
+    def rpc(action, attempt, ident, **options):
+        assert (action, attempt, ident) == ('submitted_v2',receipt['attempt'],receipt['id'])
+        assert options['review']
+        payload = json.loads(options['data'])
+        assert payload == dict(version=2,revision=receipt['revision'],sha256=receipt['sha256'],draft_id='123',bvid=bvid)
+        events.append(payload)
+        if len(events)==1:
+            raise TimeoutError()
+        if len(events)==2:
+            return {'state':'submitted','bvid':'BV9876543210'}
+        return {'state':'submitted','bvid':bvid}
+    app.rpc=rpc
+    with pytest.raises(TimeoutError):
+        app.reviewed_cycle()
+    with pytest.raises(app.HubError,match='OA_CLAIM_RECEIPT_CONFLICT'):
+        app.reviewed_cycle()
+    assert marker.exists() and app.settle_review(marker)=='submitted'
+    assert not marker.exists() and (marker.parent/'publication-reported.json').is_file()
+    assert events[0]==events[1]==events[2]
+
+
+@pytest.mark.parametrize('field,value',[
+    ('attempt',str(uuid.uuid4())),('revision','a'*64),('uid','wrong'),('id',str(uuid.uuid4())),
+    ('state','unknown'),('draftId','888'),('bvid','javascript:bad'),('sha256','b'*64),
+    ('publiclyVerified',True),('version',1)])
+def test_mismatched_or_legacy_receipts_cannot_mark_success(app,field,value):
+    marker, receipt = submission(app,'BV0123456789')
+    receipt[field]=value
+    (marker.parent/'submitted.json').write_text(json.dumps(receipt))
+    with pytest.raises(app.HubError,match='OA_CLAIM_RECEIPT_CONFLICT'):
+        app.reviewed_cycle()
+    assert marker.exists()
+
+
+@pytest.mark.parametrize('clicked', [True,False])
+def test_lost_browser_result_never_claims_success(app,clicked):
+    marker,receipt = submission(app,None)
+    (marker.parent/'submitted.json').unlink()
+    if not clicked:
+        (marker.parent/'submit-intent').unlink()
+    actions=[]
+    def rpc(action,*args,**opts):
+        actions.append(action)
+        return {}
+    app.rpc=rpc
+    expected='unknown' if clicked else 'blocked'
+    assert app.settle_review(marker)==expected and actions==[expected]
+
+
+def test_refused_preview_cannot_mask_another_draft(app):
+    jobs=[str(uuid.uuid4()) for i in range(2)]
+    for job in jobs:
+        parent=app.STATE/job
+        parent.mkdir()
+        for file in ('preview-request','saved.json'):
+            (parent/file).touch()
+        (parent/'review.jpg').write_bytes(b'preview')
+        app.durable(parent/'reported.json',json.dumps(dict(id=job,attempt=str(uuid.uuid4()))))
+    processed=[]
+    def rpc(action,attempt,job=None,**kw):
+        if action=='preview':
+            processed.append(job)
+            if len(processed)==1:
+                raise app.urllib.error.HTTPError('private',400,'private',{},None)
+        else:
+            assert action in ('claim','recover')
+    app.rpc=rpc
+    assert app.reviewed_cycle()=='inspect' and len(processed)==2
+    assert (app.STATE/processed[0]/'preview-blocked').exists()
+    assert (app.STATE/processed[1]/'preview-delivered').exists()

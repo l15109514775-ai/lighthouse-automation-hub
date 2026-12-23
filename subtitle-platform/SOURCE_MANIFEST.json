@@ -42,8 +42,8 @@
       "path": "README.md",
       "component": "project",
       "bytes": 3322,
-      "sha256": "543468bc67ce428b89655fabad85367ebe519669b8ec463e70573f60c1871063",
-      "git_blob_sha": "4d2d1eb8b8f8e5d5c2a0cfa99e1d6b1a4deb12c7"
+      "sha256": "5892938f15efaa97a39e8fc8f9dbdb87239317356bd9ba9ba2c7bad9b1f9a77e",
+      "git_blob_sha": "a2e47f5032bba4f38101d1417a6d16a794fe88fc"
     },
     {
       "path": "SECURITY.md",
@@ -585,6 +585,27 @@
       "git_blob_sha": "3c561a2fe3365067774176e86daeae96dbc2678a"
     },
     {
+      "path": "database/migrations/080_board_paging.sql",
+      "component": "database",
+      "bytes": 9646,
+      "sha256": "3d6d18438f733e2955b68e4ff61b12b26e8629787ca88bb60f10ddcbd1907212",
+      "git_blob_sha": "4fb82fd3ad6fae34b73c606fa6a3f566d5daf7c1"
+    },
+    {
+      "path": "database/migrations/081_oa_submission_receipts.sql",
+      "component": "database",
+      "bytes": 20937,
+      "sha256": "2e7dadbcfbb945c726ddbde7dfb8badf3b561f2dcb142c97c200954fe52f5bc7",
+      "git_blob_sha": "9281ae03f5eb5bae429663725c7c2254ed73f9d0"
+    },
+    {
+      "path": "database/migrations/082_oa_revoked_attempts.sql",
+      "component": "database",
+      "bytes": 27860,
+      "sha256": "6c382e7ae25b736a2ace845c7db28001595a1662b7f4fd858f113d9deb136f26",
+      "git_blob_sha": "68a5cea8103922f4d8789f42c9ab259e2285d063"
+    },
+    {
       "path": "database/rollback/rollback_068_oa_attempt_lookup.sql",
       "component": "database",
       "bytes": 9705,
@@ -669,6 +690,27 @@
       "git_blob_sha": "bc05a5dcdbdbe0268b1b899cd4bc7a52130394f5"
     },
     {
+      "path": "database/rollback/rollback_080_board_paging.sql",
+      "component": "database",
+      "bytes": 7325,
+      "sha256": "9fc55631f54ac0f0490e20f2c849e2f02131f07a034b15a40b6242b959f54e9d",
+      "git_blob_sha": "8d23bef3416088055da0417cc6c0ac8e818e3df9"
+    },
+    {
+      "path": "database/rollback/rollback_081_oa_submission_receipts.sql",
+      "component": "database",
+      "bytes": 15345,
+      "sha256": "eaabe8b6fcbe759d35f1a35dbc608562518332afb8ec2e2da812862be1c4a959",
+      "git_blob_sha": "ae27a6cfd1e092a30f9111e0695884621678a68a"
+    },
+    {
+      "path": "database/rollback/rollback_082_oa_revoked_attempts.sql",
+      "component": "database",
+      "bytes": 24650,
+      "sha256": "09d045b530723ac5210961a383ebc545920b32bef7fc959a97c99e4939d4505c",
+      "git_blob_sha": "18eff65360bfbfe1956b576c9aff5f862a29f3b4"
+    },
+    {
       "path": "docs/AUTOMATION.md",
       "component": "docs",
       "bytes": 6281,
@@ -685,9 +727,9 @@
     {
       "path": "docs/workbench-install.md",
       "component": "docs",
-      "bytes": 6071,
-      "sha256": "6f17cb40974934c86088e938650492d39fe8aa43477e3e33b6d055bac5dcca0a",
-      "git_blob_sha": "3cfa62eeb51421c4326e305362b7394313424085"
+      "bytes": 7422,
+      "sha256": "59d72c25a00a709ee392c6c0a78b236ef69f4e59e02bc7fd6f9cfdfef15c8392",
+      "git_blob_sha": "bc922f056e58bb698a1357149f8620c294d70330"
     },
     {
       "path": "docs/从零搭建.html",
@@ -951,9 +993,9 @@
     {
       "path": "package.json",
       "component": "project",
-      "bytes": 1600,
-      "sha256": "ed258be55af4d9b77167ec35425c0bd41c96566c438483626117015a8c84392a",
-      "git_blob_sha": "8af2b0491a74743d7e5a0ea96a1cd7736607dcd2"
+      "bytes": 1780,
+      "sha256": "93c2ccf23ba475101605eb25ff2568780fdad78fa61cb975f5ca0fcb1dcb7484",
+      "git_blob_sha": "9a52b0027baaedce41ef82aa00bcf9938c6205ec"
     },
     {
       "path": "requirements-test.txt",
@@ -1021,9 +1063,9 @@
     {
       "path": "site/app.js",
       "component": "site",
-      "bytes": 24243,
-      "sha256": "7797365f3bb13572162d8a070aff746489391e693d16bf814ce7e16ad4ae9718",
-      "git_blob_sha": "2e77e410b67edb16567a30246d845d589802270e"
+      "bytes": 28403,
+      "sha256": "0617a54d2dc03a4d43828cd8673d32dc23e38c9f370e0885cc264f12935ae8f4",
+      "git_blob_sha": "95b6b8972516cb8eaf8d4e717c898ea9600a2e9b"
     },
     {
       "path": "site/board-publication-panels.css",
@@ -1105,9 +1147,9 @@
     {
       "path": "site/index.html",
       "component": "site",
-      "bytes": 22134,
-      "sha256": "69d7cd12de16432df44f37965e204660daae4502420ce845b5f4fd9cbb53e313",
-      "git_blob_sha": "d0500023df4db3df3e41b934449509df1e3ec688"
+      "bytes": 22315,
+      "sha256": "6635e79884758b2c9869644580429976bcd70233f2acd0f81424947e87b702b5",
+      "git_blob_sha": "612f1983917c821e439061507e3a487cceceb0d9"
     },
     {
       "path": "site/media-app.js",
@@ -1175,9 +1217,9 @@
     {
       "path": "site/project-bilibili-draft.js",
       "component": "site",
-      "bytes": 8073,
-      "sha256": "f9affca3eb038d43b293262170b9ec5b29ede123d44d4e708ac99263208674ed",
-      "git_blob_sha": "541482f89efe77f82e825d73c22d418f627970cd"
+      "bytes": 8611,
+      "sha256": "ff96dbe7a5ccc5e6edf60050860370c661b76767cf03dd4c101347a37e53efd8",
+      "git_blob_sha": "a447c449c2ddee0e3307d487743bf28a4877fb1b"
     },
     {
       "path": "site/project-dynamic.js",
@@ -1327,6 +1369,13 @@
       "git_blob_sha": "579e2738ce9199c98165e5bf370b46755d2b0dd8"
     },
     {
+      "path": "tests/board-paging.cjs",
+      "component": "tests",
+      "bytes": 8504,
+      "sha256": "cde88c6788fd28f7b936dac03e82a42766b79714a789afd7cbc2f436d83df6e6",
+      "git_blob_sha": "2abafb51c8ea743bd5cfbfc1dc62b5f7f7a6287c"
+    },
+    {
       "path": "tests/bridge/test_plugin.py",
       "component": "tests",
       "bytes": 6121,
@@ -1339,6 +1388,13 @@
       "bytes": 8872,
       "sha256": "17d921d63535be200455d223affd711adbcef277dd2b01b742e9da3e93c29448",
       "git_blob_sha": "744912cc7a86b79e387be3c10c2fa41d37edacb8"
+    },
+    {
+      "path": "tests/database/board-paging.mjs",
+      "component": "tests",
+      "bytes": 9288,
+      "sha256": "62b4f684392eada3684ca93c606d3b443f5f40a2fefdb7bf8bd05be2caf60586",
+      "git_blob_sha": "25d80eff3860ccb813037a83fe0e596796f20041"
     },
     {
       "path": "tests/database/board-review-visibility.mjs",
@@ -1395,6 +1451,20 @@
       "bytes": 9101,
       "sha256": "c807cae6e37c38ab774d646d87a8a655fb0bfad6cb1cfbf95ccf1fe1cf68e6c3",
       "git_blob_sha": "7e559854f7b1dfd6d880ec9d104f6d16e02d29cd"
+    },
+    {
+      "path": "tests/database/oa-revoked-attempts.mjs",
+      "component": "tests",
+      "bytes": 12470,
+      "sha256": "8c9d27338d61601a9330407722b11446eaab77c2d708f4148b02a37f0b11c74b",
+      "git_blob_sha": "b9317aa3625548bfda5e6ff1d72413cdbc8b72de"
+    },
+    {
+      "path": "tests/database/oa-submission-receipts.mjs",
+      "component": "tests",
+      "bytes": 13397,
+      "sha256": "a8549b1073310e9781db7aa4890a828a85300c2704dc3553c57e0391b42dac44",
+      "git_blob_sha": "87f606cabd1425e405bd213a4cd0ba0eb33247ee"
     },
     {
       "path": "tests/database/project-claims.mjs",
@@ -1563,6 +1633,13 @@
       "bytes": 2926,
       "sha256": "2248b8d76a62f65348343fc4a6dbbe92953d3cbc5dc8b3e3b3f47f857405e925",
       "git_blob_sha": "976fe7187ebf1087699d1aed12eea944903ad7b9"
+    },
+    {
+      "path": "tests/oa-result.cjs",
+      "component": "tests",
+      "bytes": 2413,
+      "sha256": "775b4bdb2fab5f36db094bd4b3e84cc6386f84b7e00a5dc6b7b3368a54ec9c6b",
+      "git_blob_sha": "46d6843b2be7000e9fcd0cc7c8bc73f1417d6d17"
     },
     {
       "path": "tests/ported/credits/site.cjs",

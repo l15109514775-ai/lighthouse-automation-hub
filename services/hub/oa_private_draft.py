@@ -261,33 +261,103 @@ def dynamic_cycle():
 
 
 
+
+def _evidence_bytes(file, limit):
+    if file.resolve() != file:
+        raise ValueError('unexpected link')
+    fd = os.open(file, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= limit:
+            raise ValueError('unexpected receipt')
+        buf = stream.read(limit + 1)
+        if len(buf) != info.st_size:
+            raise ValueError('incomplete receipt')
+        return buf
+
+
+def _unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('duplicate receipt key')
+    return obj
+
+
+def submission_receipt(folder, attempt):
+    """Only a bound, atomic V2 receipt may settle a reviewed submission."""
+    def proof(name):
+        return json.loads(_evidence_bytes(folder / name, 8192), object_pairs_hook=_unique_object)
+
+    try:
+        saved = proof('saved.json')
+        sent = proof('submitted.json')
+        intent = proof('submit-intent')
+        revision = hashlib.sha256(_evidence_bytes(folder / 'review.jpg', 2_000_000)).hexdigest()
+        draft_id, sha, bvid = sent['draftId'], sent['sha256'], sent['bvid']
+        if (not _canonical_id(attempt) or not _canonical_id(folder.name)
+                or sent['version'] != 2 or saved['version'] != 2
+                or intent != dict(attempt=attempt, revision=revision, version=2)
+                or sent['attempt'] != attempt or sent['revision'] != revision
+                or sent['uid'] != UID or saved['uid'] != UID
+                or sent['id'] != folder.name or saved['id'] != folder.name
+                or saved['state'] != 'saved' or sent['state'] != 'submitted'
+                or sent['publiclyVerified'] is not False
+                or not re.fullmatch('[1-9][0-9]{0,17}', draft_id) or saved['draftId'] != draft_id
+                or not re.fullmatch('[a-f0-9]{64}', sha) or saved['sha256'] != sha
+                or (bvid is not None and not re.fullmatch('BV[A-Za-z0-9]{10}', bvid))):
+            raise ValueError('inconsistent proof')
+        return dict(version=2, revision=revision, draft_id=draft_id, sha256=sha, bvid=bvid)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        raise HubError('OA_CLAIM_RECEIPT_CONFLICT', review=True) from None
+
+
+def settle_review(marker):
+    """Keep the pending file on any uncertain or conflicting acknowledgement."""
+    folder = marker.parent
+    if folder.parent != STATE or not _canonical_id(folder.name) or folder.resolve() != folder:
+        raise HubError('OA_CLAIM_PATH_CONFLICT', review=True)
+    attempt = _evidence_bytes(marker, 36).decode('ascii')
+    reported = folder / 'publication-reported.json'
+    if (not _canonical_id(attempt) or os.path.lexists(reported)
+            or any((folder / k).is_symlink() for k in ('submit-intent', 'submitted.json'))):
+        raise HubError('OA_CLAIM_RECEIPT_CONFLICT', review=True)
+    if os.path.lexists(folder / 'submitted.json'):
+        evidence = submission_receipt(folder, attempt)
+        reply = rpc('submitted_v2', attempt, folder.name, review=True,
+                    data=json.dumps(evidence, separators=(',', ':')))
+        if reply != {'state': 'submitted', 'bvid': evidence['bvid']}:
+            raise HubError('OA_CLAIM_RECEIPT_CONFLICT', review=True)
+        state = 'submitted'
+    else:
+        state = 'unknown' if os.path.lexists(folder / 'submit-intent') else 'blocked'
+        if rpc(state, attempt, folder.name, review=True) != {}:
+            raise HubError('OA_CLAIM_RECEIPT_CONFLICT', review=True)
+    marker.rename(reported)
+    sync_dir(folder)
+    return state
+
 def reviewed_cycle():
     if reconcile_claim('review'):
         return 'inspect'
     outcome = None
     # Settle durable receipts before classifying a lost reservation as unknown.
     for marker in STATE.glob('*/publication-pending.json'):
-        folder = marker.parent
-        status = publication_status(folder)
-        if status != 'submitted':
+        if settle_review(marker) != 'submitted':
             outcome = 'inspect'
-        rpc(status, marker.read_text(), str(uuid.UUID(folder.name)), review=True)
-        marker.rename(folder/'publication-reported.json')
     rpc('recover', str(uuid.uuid4()), review=True)
     attempt,job = claim('review')
     if job:
         folder = STATE / str(uuid.UUID(job['id']))
         marker = folder/'publication-pending.json'
+        if any(os.path.lexists(folder / p) for p in ('submitted.json','submit-intent','publication-reported.json')):
+            raise HubError('OA_CLAIM_RECEIPT_CONFLICT', review=True)
         durable(marker,attempt)
         finish_intent("review",attempt)
         try:
             browser(folder, 'publish', job['revision'])
         finally:
-            status = publication_status(folder)
-            if status != 'submitted':
+            if settle_review(marker) != 'submitted':
                 outcome = 'inspect'
-            rpc(status, attempt, job['id'], review=True)
-            marker.rename(folder/'publication-reported.json')
     for marker in STATE.glob('*/preview-request'):
         folder = marker.parent
         if not (folder/'reported.json').exists() or not (folder/'saved.json').exists():
@@ -302,16 +372,25 @@ def reviewed_cycle():
                 outcome = 'inspect'
                 print('preview requires inspection',folder.name,flush=True)
                 continue
-        rpc('preview', report['attempt'], report['id'], review=True,
-            data=base64.b64encode(image.read_bytes()).decode())
+        try:
+            if (not _canonical_id(folder.name) or folder.resolve() != folder
+                    or report.get('id') != folder.name or not _canonical_id(report.get('attempt'))):
+                raise HubError('OA_CLAIM_RECEIPT_CONFLICT', review=True)
+            rpc('preview', report['attempt'], folder.name, review=True,
+                data=base64.b64encode(_evidence_bytes(image, 2_000_000)).decode())
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (400, 409):
+                raise
+            # The server refused this screenshot. Keep its evidence, do not
+            # publish or resend, and let other independently owned rows run.
+            if os.path.lexists(folder / 'preview-blocked'):
+                raise HubError('OA_CLAIM_RECEIPT_CONFLICT', review=True) from None
+            marker.rename(folder / 'preview-blocked')
+            print('oa preview rejected',folder.name,exc.code,flush=True)
+            outcome = 'inspect'
+            continue
         marker.rename(folder/'preview-delivered')
     return outcome
-
-
-def publication_status(folder):
-    if (folder/'submitted.json').is_file():
-        return 'submitted'
-    return 'unknown' if (folder/'submit-intent').exists() else 'blocked'
 
 
 def browser(folder, mode, *args):
