@@ -42,3 +42,23 @@ test('environment naming is explicit and the page loads priority, request and pa
  const html=b.nodes.get('#subtitle-request-list').innerHTML;
  assert(html.includes('data-request-delete="withdrawn"'));assert(html.includes('data-request-restore="trashed"'));
 });
+
+test('folded, hidden, failed or busy cloud panel does not poll twice',async()=>{
+ const b=boot();let calls=0,finish;
+ b.c.rpc=()=>{calls++;return new Promise(resolve=>finish=resolve);};
+ b.run("document.visibilityState='visible';cloudState.jobs=[{state:'queued'}]");
+ await b.run("pollCloud()");assert.equal(calls,0);
+ b.run("cloudPanel.open=true;document.visibilityState='hidden'");
+ await b.run("pollCloud()");assert.equal(calls,0);
+ b.run("document.visibilityState='visible'");
+ const once=b.run("pollCloud()");
+ await b.run("pollCloud()");assert.equal(calls,1);
+ finish({jobs:[],workers:[]});await once;
+ b.run("cloudState.jobs=[{state:'running'}]");
+ b.c.rpc=async()=>{calls++;throw Error('private');};
+ await b.run("pollCloud()");await b.run("pollCloud()");assert.equal(calls,2);
+ assert(!b.nodes.get('#cloud-message').textContent.includes('private'));
+ b.c.rpc=async()=>{calls++;return {jobs:[],workers:[]};};
+ await b.run('loadCloud()');assert.equal(calls,3);assert.equal(b.run('cloudRetryAt'),0);
+ assert(!b.run('cloudPanel.innerHTML').includes('5 分钟'));
+});

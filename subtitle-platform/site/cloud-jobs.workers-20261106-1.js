@@ -2,11 +2,11 @@
 // This page uploads and enqueues only. Recognition and publication run in Cloud.
 let cloudState={jobs:[],workers:[],deleted_workers:[]},cloudBusy=false,cloudLoadVersion=0;
 const cloudReportViews=new Map();let cloudReportScope=null;
-const cloudStates={uploading:'上传素材中',queued:'待人工启动',running:'云端处理中',waiting_configuration:'等待配置',waiting_reconciliation:'请求结果需核对',failed:'交付或处理失败',cancelled:'已取消',succeeded:'AI 初稿已交付'};
+const cloudStates={uploading:'上传素材中',queued:'排队等待领取',running:'云端处理中',waiting_configuration:'等待配置',waiting_reconciliation:'请求结果需核对',failed:'交付或处理失败',cancelled:'已取消',succeeded:'AI 初稿已交付'};
 const cloudStages={preparing:'准备云端任务',checking_configuration:'检查识别环境',downloading:'正在读取原视频',recognition_and_text:'正在识别、翻译与复核',text_request:'正在翻译或复核字幕',secondary_request:'正在进行辅助识别',publishing:'正在保存字幕与报告',platform_or_configuration_unavailable:'需要处理环境或连接配置',model_request_needs_reconciliation:'接口结果需要核对，已暂停',input_or_processing_failed:'素材或处理遇到问题，已停止',publish_result_needs_reconciliation:'交付响应待核对，禁止重跑模型',delivery_validation_failed:'交付文件校验未通过',source_authorization_expired:'素材授权已过期'};
 const cloudLaunchBusy=new Set();
 const cloudPanel=document.createElement('details');cloudPanel.id='cloud-panel';cloudPanel.className='card collapsible-panel';
-cloudPanel.innerHTML=`<summary><span class="eyebrow">CODEX CLOUD</span> 云端字幕交付</summary><div class="section-heading"><div><div class="eyebrow">CODEX CLOUD</div><h2>云端字幕交付</h2></div><button id="cloud-refresh" type="button">刷新状态</button></div><p class="muted">这里显示已自动批准或已审批的执行任务与字幕交付。白名单成员的申请由执行器自动批准并在 5 分钟内领取，开始与完成会私聊申请人和组长；未在白名单的申请仍由组长手动批准。原视频保留7天，到期后自动清理；字幕与报告继续保留。</p><div id="cloud-owner" hidden><details hidden><summary>提交原视频到云端</summary><p class="muted">单次素材最长20分钟，每个作业独立限额：最多400次文字请求、40次千问识别请求；不同视频不共用试跑额度。限额是上限，不会为用完额度而追加调用；失败和结果不明的请求也计入预算。</p><form id="cloud-form"><label>直播标题<input id="cloud-title" required maxlength="125"></label><label>时间戳<input id="cloud-stamp" required maxlength="40" placeholder="例如 01:00–02:00"></label><label>原视频<input id="cloud-video" type="file" accept=".mp4,.mkv,.mov,.webm" required></label><label>执行身份<select id="cloud-worker" required></select></label><div class="toolbar"><label>时长上限（秒）<input id="cloud-seconds" type="number" value="1200" min="1" max="1200" required></label><label>文字请求上限<input id="cloud-text-limit" type="number" value="400" min="1" max="400" required></label><label>千问识别请求上限<input id="cloud-asr-limit" type="number" value="40" min="1" max="40" required></label></div><label><input id="cloud-approved" type="checkbox" required>我批准本次任务在上述限额内调用识别、翻译接口；货币费用以供应商账单为准。</label><button type="submit" class="primary">上传原视频并登记云任务</button><p id="cloud-upload-status" role="status"></p></form></details><details id="cloud-worker-settings"><summary>云执行身份设置</summary><div class="cloud-worker-guide"><p><b>身份备注 ≠ Codex Cloud 环境名</b></p><p>执行身份是网站授予字幕程序的授权；备注只帮助你辨认，可自行修改。备注里的 Cloud、60s 或 20min 不会选择环境，也不会决定视频时长；时长以每次审批的额度为准。</p><p>Codex Cloud 环境是运行程序的位置。当前工作流使用 <code>subtitle-delivery-20min-active</code>。审批时选中的身份，须与该环境内 <code>SUBTITLE_PLATFORM_TOKEN</code> 保存的身份密钥一致；名称相同不代表已经关联。</p><p class="muted">修改备注不更换密钥、环境或额度。身份只可领取分配给它的任务、更新状态和提交 AI 初稿。新密钥仅创建时显示一次，请直接保存到云环境安全表单，不要发到聊天或放入仓库。</p></div><label>新身份备注<input id="cloud-worker-label" maxlength="80" placeholder="例如：字幕交付 · 20分钟环境" autocomplete="off"></label><button id="cloud-worker-create" type="button">创建云执行身份</button><label id="cloud-key-wrap" hidden>新身份密钥（仅此页显示一次）<input id="cloud-new-key" type="password" readonly autocomplete="off"></label><button id="cloud-copy-key" type="button" hidden>复制身份密钥</button><button id="cloud-clear-key" type="button" hidden>清除此页密钥</button><div id="cloud-workers"></div><details id="cloud-worker-trash"><summary id="cloud-worker-trash-title">已删除身份（0）</summary><p class="muted">恢复后仍为已撤销，不能执行任务；历史任务、交付和审计记录继续保留。</p><div id="cloud-deleted-workers"></div></details></details></div><div id="cloud-job-list"></div><p id="cloud-message" role="status"></p>`;
+cloudPanel.innerHTML=`<summary><span class="eyebrow">CODEX CLOUD</span> 云端字幕交付</summary><div class="section-heading"><div><div class="eyebrow">CODEX CLOUD</div><h2>云端字幕交付</h2></div><button id="cloud-refresh" type="button">刷新状态</button></div><p class="muted">这里显示已自动批准或已审批的执行任务与字幕交付。符合白名单和额度的申请可自动审批，其他申请由组长处理。当前服务器每 4 小时集中检查一次。排队后请等候领取，勿重复提交。通知以绑定和接收设置为准。原视频保留7天，到期后自动清理；字幕与报告继续保留。</p><div id="cloud-owner" hidden><details hidden><summary>提交原视频到云端</summary><p class="muted">单次素材最长20分钟，每个作业独立限额：最多400次文字请求、40次千问识别请求；不同视频不共用试跑额度。限额是上限，不会为用完额度而追加调用；失败和结果不明的请求也计入预算。</p><form id="cloud-form"><label>直播标题<input id="cloud-title" required maxlength="125"></label><label>时间戳<input id="cloud-stamp" required maxlength="40" placeholder="例如 01:00–02:00"></label><label>原视频<input id="cloud-video" type="file" accept=".mp4,.mkv,.mov,.webm" required></label><label>执行身份<select id="cloud-worker" required></select></label><div class="toolbar"><label>时长上限（秒）<input id="cloud-seconds" type="number" value="1200" min="1" max="1200" required></label><label>文字请求上限<input id="cloud-text-limit" type="number" value="400" min="1" max="400" required></label><label>千问识别请求上限<input id="cloud-asr-limit" type="number" value="40" min="1" max="40" required></label></div><label><input id="cloud-approved" type="checkbox" required>我批准本次任务在上述限额内调用识别、翻译接口；货币费用以供应商账单为准。</label><button type="submit" class="primary">上传原视频并登记云任务</button><p id="cloud-upload-status" role="status"></p></form></details><details id="cloud-worker-settings"><summary>云执行身份设置</summary><div class="cloud-worker-guide"><p><b>身份备注 ≠ Codex Cloud 环境名</b></p><p>执行身份是网站授予字幕程序的授权；备注只帮助你辨认，可自行修改。备注里的 Cloud、60s 或 20min 不会选择环境，也不会决定视频时长；时长以每次审批的额度为准。</p><p>Codex Cloud 环境是运行程序的位置。当前工作流使用 <code>subtitle-delivery-20min-active</code>。审批时选中的身份，须与该环境内 <code>SUBTITLE_PLATFORM_TOKEN</code> 保存的身份密钥一致；名称相同不代表已经关联。</p><p class="muted">修改备注不更换密钥、环境或额度。身份只可领取分配给它的任务、更新状态和提交 AI 初稿。新密钥仅创建时显示一次，请直接保存到云环境安全表单，不要发到聊天或放入仓库。</p></div><label>新身份备注<input id="cloud-worker-label" maxlength="80" placeholder="例如：字幕交付 · 20分钟环境" autocomplete="off"></label><button id="cloud-worker-create" type="button">创建云执行身份</button><label id="cloud-key-wrap" hidden>新身份密钥（仅此页显示一次）<input id="cloud-new-key" type="password" readonly autocomplete="off"></label><button id="cloud-copy-key" type="button" hidden>复制身份密钥</button><button id="cloud-clear-key" type="button" hidden>清除此页密钥</button><div id="cloud-workers"></div><details id="cloud-worker-trash"><summary id="cloud-worker-trash-title">已删除身份（0）</summary><p class="muted">恢复后仍为已撤销，不能执行任务；历史任务、交付和审计记录继续保留。</p><div id="cloud-deleted-workers"></div></details></details></div><div id="cloud-job-list"></div><p id="cloud-message" role="status"></p>`;
 $('#board-view').prepend(cloudPanel);
 const cloudWorkerDialog=document.createElement('dialog');cloudWorkerDialog.id='cloud-worker-dialog';
 cloudWorkerDialog.innerHTML=`<form id="cloud-worker-action-form"><h2 id="cloud-worker-action-title"></h2><p id="cloud-worker-action-name"></p><p id="cloud-worker-action-description"></p><label id="cloud-worker-rename-label">身份备注<input id="cloud-worker-rename-value" maxlength="80" required autocomplete="off"></label><div class="toolbar"><button type="button" id="cloud-worker-action-cancel">取消</button><button type="submit" id="cloud-worker-action-submit" class="primary">确认</button></div><p id="cloud-worker-action-message" role="status"></p></form>`;
@@ -41,7 +41,19 @@ $('#cloud-worker-action-form').onsubmit=e=>{
 function clearCloudKey(){$('#cloud-new-key').value='';for(const id of ['cloud-key-wrap','cloud-copy-key','cloud-clear-key'])$('#'+id).hidden=true;}
 $('#cloud-copy-key').onclick=()=>run(async()=>{await navigator.clipboard.writeText($('#cloud-new-key').value);$('#cloud-message').textContent='已复制，请直接粘贴到云环境变量，保存后清除此页密钥。'},'#cloud-message');
 $('#cloud-clear-key').onclick=clearCloudKey;
-async function loadCloud(){const version=++cloudLoadVersion,session=SessionFence.capture(),result=await rpc('st_cloud_jobs_view');session.check();if(version!==cloudLoadVersion)return;cloudState={...result,deleted_workers:result.deleted_workers||[]};renderCloud();}
+let cloudReading=0,cloudRetryAt=0,cloudErrors=0;
+async function loadCloud(){
+ const version=++cloudLoadVersion,session=SessionFence.capture();
+ ++cloudReading;
+ try{
+  const result=await rpc('st_cloud_jobs_view');
+  session.check();
+  if(version!==cloudLoadVersion)return;
+  cloudState={...result,deleted_workers:result.deleted_workers||[]};
+  renderCloud();
+  cloudErrors=cloudRetryAt=0;
+ }finally{--cloudReading;}
+}
 
 function renderCloudJob(j){
  const info=CloudJobTools.job(j);
@@ -127,7 +139,7 @@ $('#cloud-form').onsubmit=async e=>{
    const response=await fetch(BASE+'/v1/storages/object/subtitle-inputs/'+MediaFiles.objectPath(path),{method:'POST',signal:session.signal,credentials:'omit',headers:{Authorization:'Bearer '+token,'Content-Type':mime},body:part});session.check();if(!response.ok)throw Error('素材上传未完成（'+response.status+'）');
    const s=await request('/v1/storages/object/sign/subtitle-inputs/'+MediaFiles.objectPath(path),{expiresIn:86400});const signed=new URL(s.fullSignedURL||s.signedURL,BASE);if(signed.origin!==BASE)throw Error('素材地址不匹配');sources.push({path,byte_size:part.size,url:signed.href});
   }
-  session.check();await rpc('st_cloud_source_ready',{p_job:job.job_id,p_sources:sources});sourceReady=true;status('原视频已完整上传。云任务 '+job.job_id+' 已排队；请在 Codex 云端启动一次领取任务。素材访问授权有效期约23小时。');await load();
+  session.check();await rpc('st_cloud_source_ready',{p_job:job.job_id,p_sources:sources});sourceReady=true;status('原视频已完整上传。云任务 '+job.job_id+' 已排队，等待执行器领取。素材访问授权有效期约23小时。');await load();
  }catch(error){status(error.message+(job&&!sourceReady?'；上传尚未完成，任务已停止。':sourceReady?'；视频已排队保留，请核对启动状态，勿重复上传。':''));if(job&&!sourceReady&&!session.signal?.aborted){try{await rpc('st_cloud_cancel',{p_job:job.job_id});}catch{}}}
  finally{cloudBusy=false;button.disabled=false;}
 };
@@ -136,5 +148,17 @@ const beforeCloudLogout=logout;logout=function(){cloudLoadVersion++;closeCloudWo
 
 
 // Only poll visible, authenticated pending work. Never auto-submit or retry model requests.
-setInterval(()=>{if(document.visibilityState==='visible'&&data?.me&&cloudState.jobs.some(j=>['queued','running'].includes(j.state)))loadCloud().catch(()=>{});},20000);
+async function pollCloud(){
+ if(!cloudPanel.open||cloudPanel.hidden||document.visibilityState!=='visible'||!data?.me||
+    cloudReading||Date.now()<cloudRetryAt||!cloudState.jobs.some(j=>['queued','running'].includes(j.state)))return;
+ const version=cloudLoadVersion+1;
+ try{await loadCloud();}
+ catch{
+  if(version!==cloudLoadVersion||!data?.me)return;
+  cloudErrors=Math.min(cloudErrors+1,4);
+  cloudRetryAt=Date.now()+Math.min(300000,20000*(2**cloudErrors));
+  $('#cloud-message').textContent='状态刷新暂不可用，稍后会再检查。也可点击刷新状态。';
+ }
+}
+setInterval(pollCloud,20000);
 

@@ -28,7 +28,7 @@ jobs:
           python-version: '3.12'
       - run: npm ci --ignore-scripts
       - run: python -m pip install -r requirements-test.txt
-      - run: python tools/workbench_modules.py --through 077 --check
+      - run: python tools/workbench_modules.py --through 079 --check
       - run: npm test
       - run: python legacy/test_worker_config.py
       - run: python tools/check_release.py

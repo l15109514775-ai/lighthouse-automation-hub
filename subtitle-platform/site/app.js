@@ -123,6 +123,7 @@ async function openTask(id,ticket=beginTask(id)){
  currentTask=task;
  detail=response;
  renderTaskDetails(id);
+ $('#delivery-form .primary').disabled=false;
  const latest=detail.deliveries[0];
  if(latest?.id && latest.submitted_by && data.can_review && task.state==='submitted' && latest.submitted_by!==ticket.actor){
   reviewBinding=Object.freeze({ticket,deliveryId:latest.id,version:latest.version_no});
@@ -146,13 +147,66 @@ function action(label,fn){
 $('#task-dialog').onclose=()=>{if(!$('#task-dialog').open)dismissTask();};
 $('#close-task').onclick=()=>{dismissTask();$('#task-dialog').close();};
 $('#subtitle-file').onchange=async e=>{const ticket=taskTicket,f=e.target.files[0];if(!ticket?.active()||!f)return;if(f.size>1500000){$('#dialog-message').textContent='字幕文件过大，请限制在 1.5 MB 内。';return}if(!/\.(srt|ass|ssa|vtt|txt)$/i.test(f.name)){$('#dialog-message').textContent='请使用字幕文本格式。';return}try{const bytes=new Uint8Array(await f.arrayBuffer());const encoding=bytes[0]===255&&bytes[1]===254?'utf-16le':bytes[0]===254&&bytes[1]===255?'utf-16be':'utf-8';const text=new TextDecoder(encoding,{fatal:true}).decode(bytes);if(/\.ass$/i.test(f.name)&&!SubtitleFiles.assText(text))throw Error('ASS 文件不完整，请从字幕编辑器另存完整 ASS 文件后重试');if(!ticket.active())return;$('#delivery-content').value=text;$('#dialog-message').textContent=SubtitleFiles.prepare(text).notice;}catch(err){if(!ticket.active())return;e.target.value='';$('#dialog-message').textContent=err instanceof TypeError?'文件编码无法识别，请另存为 UTF-8 后重新导入，正文未替换。':err.message}};
-$('#delivery-form').onsubmit=e=>{
- e.preventDefault();const ticket=taskTicket;
- if(!ticket?.active()||!$('#task-dialog').open||e.currentTarget.hidden)return;
- return submitForm(e.currentTarget,async f=>{
-  await rpc('st_submit',{p_task:ticket.id,p_content:f.get('content'),p_source:f.get('source'),p_notes:f.get('notes'),p_model:f.get('model')});
-  await refreshOpenTask(ticket,'新版本已保存。');
- },'#dialog-message');
+// Pending text requests survive reopening a task and, when available, a
+// same-tab reload. Store only a scoped digest and UUID, never form contents.
+const textRequests=new Map(), sendingText=new WeakSet();
+function textRequestKey(ticket,args){
+ return 'st_submit:'+sha256(JSON.stringify([BASE,ticket.actor,ticket.projectId,args]));
+}
+function pendingTextRequest(key){
+ if(textRequests.has(key))return textRequests.get(key);
+ try{return sessionStorage.getItem(key);}catch{return null;}
+}
+function rememberTextRequest(key,id){
+ if(id)textRequests.set(key,id);else textRequests.delete(key);
+ try{if(id)sessionStorage.setItem(key,id);else sessionStorage.removeItem(key);}catch{/* In-memory retries only. */}
+}
+$('#delivery-form').onsubmit=async e=>{
+ e.preventDefault();
+ const ticket=taskTicket,form=e.currentTarget;
+ if(!ticket?.active()||!$('#task-dialog').open||form.hidden||sendingText.has(ticket))return;
+ const button=$('#delivery-form .primary'),message=$('#dialog-message');
+ sendingText.add(ticket);
+ button.disabled=true;
+ let requestId,saved=false,legacy=false;
+ try{
+  const f=new FormData(form);
+  const args={p_task:ticket.id,p_content:f.get('content'),p_source:f.get('source'),p_notes:f.get('notes'),p_model:f.get('model')};
+  const key=textRequestKey(ticket,args),prior=pendingTextRequest(key);
+  const supported=detail.submit_once===true;
+  if(prior&&!supported)throw Error('上次提交未确认，当前服务不支持安全重试。请核对交付记录，暂勿重发。');
+  const same=detail.deliveries.find(d=>d.submitted_by===ticket.actor&&d.source===args.p_source&&d.content_text===args.p_content);
+  if(!prior&&same&&!window.confirm('正文与自己的 V'+same.version_no+' 相同。确认仍要创建一个新版本吗？'))return;
+  ticket.check();
+  if(supported){
+   requestId=prior||crypto.randomUUID();
+   rememberTextRequest(key,requestId);
+   args.p_request=requestId;
+  }
+  // Never fall back to a second write on timeout or a malformed response.
+  legacy=!supported;
+  const delivery=await rpc(supported?'st_submit_once':'st_submit',args);
+  if(supported&&(typeof delivery!=='string'||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(delivery)))
+   throw Error('服务未返回交付编号');
+  saved=true;
+  if(!ticket.active())return;
+  const opened=await refreshOpenTask(ticket);
+  if(!opened?.active?.()||!$('#task-dialog').open)return;
+  if(supported&&!detail.deliveries.some(d=>d.id===delivery&&d.submitted_by===ticket.actor)){
+   message.textContent='已收到回执，列表中尚未找到对应交付。请刷新核对，原样重试会复用请求编号。';
+   return;
+  }
+  if(requestId&&pendingTextRequest(key)===requestId)rememberTextRequest(key,null);
+  message.textContent='已确认交付版本。';
+ }catch(err){
+  if(taskTicket!==ticket||!$('#task-dialog').open||(!saved&&!ticket.active()))return;
+  message.textContent=saved?'交付已保存，刷新失败，请重新打开任务核对。':
+   err.message+(requestId?'。如未收到回执，原样再次提交会复用请求编号。更改任一字段将发起新提交。':
+    legacy?'。旧版服务无法识别重试，请先核对交付记录。':'');
+ }finally{
+  sendingText.delete(ticket);
+  if(taskTicket===ticket)button.disabled=false;
+ }
 };
 function reviewCurrent(binding){
  if(!binding||binding!==reviewBinding||!binding.ticket.active()||!$('#task-dialog').open||$('#review-form').hidden)return false;
@@ -193,6 +247,7 @@ async function refreshOpenTask(ticket,message){
  ticket.check();
  const opened=await openTask(ticket.id);
  if(message&&opened?.active?.()&&$('#task-dialog').open)$('#dialog-message').textContent=message;
+ return opened;
 }
 async function submitForm(form,fn,target='#notice'){const buttons=[...form.querySelectorAll('button')];buttons.forEach(b=>b.disabled=true);try{await fn(new FormData(form))}catch(e){if(target==='#notice')notify(e.message,true);else $(target).textContent=e.message}finally{buttons.forEach(b=>b.disabled=false)}}
 function create(mode){createMode=mode;$('#create-form').reset();$('#create-message').textContent='';$('#create-title').textContent=mode==='project'?'创建项目':'发起任务';$('#kind-label').hidden=mode==='project';$('#create-dialog').showModal()}

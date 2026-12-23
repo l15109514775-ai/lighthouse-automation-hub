@@ -5,7 +5,7 @@ Only the explicitly named output is written; no original job/file is modified.
 """
 import argparse
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -326,6 +326,13 @@ def backup_headroom(path, now):
 OA_HEALTH_PATH = Path('/var/lib/lighthouse-oa-health/shanghai.json')
 
 
+def _oa_unique(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError()
+    return result
+
+
 def _oa_document(path):
     # Only a protected local handoff is supported. No capability to choose a
     # location through MCP, to read a journal, or to query the Shanghai host.
@@ -353,13 +360,7 @@ def _oa_document(path):
             not os.path.samestat(after, path.lstat())):
         raise ValueError()
 
-    def unique(items):
-        result = dict(items)
-        if len(result) != len(items):
-            raise ValueError()
-        return result
-
-    return json.loads(raw, object_pairs_hook=unique)
+    return json.loads(raw, object_pairs_hook=_oa_unique)
 
 
 def oa_health(now):
@@ -395,6 +396,58 @@ def oa_health(now):
         return {'availability':'current', 'as_of':at, 'checks':checks}
     except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError, RuntimeError):
         return {'availability':'unavailable'}
+
+
+def _tokyo_document(path):
+    """Pin every directory while opening the fixed worker-owned handoff."""
+    if os.name != 'posix' or not path.is_absolute() or '..' in path.parts:
+        raise ValueError()
+    with ExitStack() as stack:
+        parent = None
+        for part in path.parts[:-1]:
+            parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            stack.callback(os.close, parent)
+            directory = os.fstat(parent)
+            if directory.st_uid not in (0, 10001) or directory.st_mode & 0o022:
+                raise ValueError()
+        initial = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        if (not stat.S_ISREG(initial.st_mode) or initial.st_uid not in (0, 10001)
+                or initial.st_nlink != 1 or stat.S_IMODE(initial.st_mode) not in (0o400, 0o600)
+                or not 0 < initial.st_size <= 2048):
+            raise ValueError()
+        fd = os.open(path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=parent)
+        stack.callback(os.close, fd)
+        before = os.fstat(fd)
+        if not os.path.samestat(initial, before) or initial.st_ctime_ns != before.st_ctime_ns:
+            raise ValueError()
+        raw = os.read(fd, 2049)
+        after = os.fstat(fd)
+        if (len(raw) != initial.st_size or before.st_ctime_ns != after.st_ctime_ns
+                or not os.path.samestat(after, os.stat(path.name, dir_fd=parent, follow_symlinks=False))):
+            raise ValueError()
+    return json.loads(raw, object_pairs_hook=_oa_unique)
+
+
+def oa_tokyo(root, now):
+    """Keep only bounded, independent signals. Never enumerate draft folders."""
+    result = {}
+    fields = {'version', 'lane', 'state', 'code', 'started_at', 'finished_at', 'last_success_at'}
+    for lane in ('draft', 'dynamic', 'review'):
+        try:
+            item = _tokyo_document(root / 'data/oa-drafts' / f'health-{lane}.json')
+            if (not isinstance(item, dict) or item.keys() != fields or type(item['version']) is not int
+                    or item['version'] != 1 or item['lane'] != lane
+                    or item['state'] not in ('running', 'succeeded', 'failed', 'auth_failed', 'unresolved')
+                    or item['code'] not in ('NONE', 'AUTH', 'INTENT', 'TRANSPORT', 'INTERNAL', 'RECEIPT', 'LOCK')):
+                continue
+            if any(type(at) is not int or not 0 < at <= now
+                   for at in (item['started_at'], item['finished_at'], item['last_success_at']) if at is not None):
+                continue
+            if item['started_at'] is not None:
+                result[lane] = item
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+            continue
+    return result
 
 
 def backup_status(path, now):
@@ -984,8 +1037,10 @@ def collect_snapshot(root, database, *, now=None, backup=None, active_tweet_poli
         for rows in usage.values():
             for row in rows: row['provider'] = token(row['provider'], 50)
     shanghai = oa_health(now)
+    tokyo = oa_tokyo(root, now)
     return {'version': VERSION, 'generated_at': now, 'read_only': True, 'provider_requests': 0,
             **({'oa_health':shanghai} if shanghai is not None else {}),
+            **({'oa_tokyo':tokyo} if tokyo else {}),
             'health': {'database':'ok','status':'degraded' if stale or (rss and
                 (rss['status'] not in ('paused','fresh') or not rss['counts_available'] or rss['held_count'])) else 'ready','stale_services':stale},
             'system': system_usage(root), 'containers': containers,

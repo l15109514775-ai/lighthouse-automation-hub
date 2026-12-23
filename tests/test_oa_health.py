@@ -102,6 +102,7 @@ def test_service_and_untimed_failure_cannot_hide_behind_cycles():
 
 
 def test_active_journal_scoped_to_local_poller_and_raw_data_never_echoed(monkeypatch, capsys):
+    monkeypatch.setattr(health, 'read_cleanup_result', lambda path: None)
     def read(command,**kwargs):
         assert command[0]=='/usr/bin/journalctl' and health.POLL_UNIT in command
         assert kwargs['timeout']<=10 and kwargs['env'].keys()=={'PATH','LC_ALL'}
@@ -122,6 +123,7 @@ def test_active_journal_scoped_to_local_poller_and_raw_data_never_echoed(monkeyp
 
 
 def test_journal_failure_is_visible_without_losing_current_cleanup_incident(monkeypatch,capsys):
+    monkeypatch.setattr(health, 'read_cleanup_result', lambda path: None)
     def failure(*_,**kw):
         raise subprocess.TimeoutExpired('not-public',8)
     stdin=io.BytesIO(json.dumps({'clock':T+100,health.CLEANUP_ERROR:[T+80,'not-public']}).encode())

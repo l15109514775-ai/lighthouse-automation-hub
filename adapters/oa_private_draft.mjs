@@ -1,6 +1,9 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {constants} from 'node:fs';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+const execFileAsync=promisify(execFile);
 import {handleNativeControl as openDraft} from './short_video_saved_draft_navigation_control.mjs';
 import {replayDraftLink} from './replay_later_result_lookup_v2.mjs';
 import {inspectVideoProtection} from './bilibili_video_guard.mjs';
@@ -8,6 +11,18 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import {insertCaptionText} from './browser_caption_input.mjs';
+
+// Read the exact claim through the existing Python RPC client. The browser
+// receives no credentials. Never fall back to a cached authorization.
+export async function requireApproval(lane, dir, revision='', check=execFileAsync) {
+ const id=path.basename(dir);
+ const program='import sys; from services.hub.oa_private_draft import check_selected; sys.exit(0 if check_selected(*sys.argv[1:]) else 1)';
+ try {
+  await check('python',['-B','-c',program,lane,id,revision],
+   {timeout:25000,killSignal:'SIGKILL',maxBuffer:2048});
+ } catch { throw Error('oa_authorization_unconfirmed'); }
+}
+
 async function publishOaDynamic(page,dir,spec){
  const guard=async()=>{
   if(new URL(page.url()).origin!=='https://t.bilibili.com'||(await inspectVideoProtection(page)).blocked)throw Error('dynamic_access_blocked');
@@ -38,6 +53,10 @@ async function publishOaDynamic(page,dir,spec){
     await page.locator('.bili-pics-uploader__item.loading,.bili-pics-uploader__item.error').count())throw Error('dynamic_content_changed');
  const send=page.locator('.bili-dyn-publishing__action:visible');
  if(await send.count()!==1||/disabled/.test(await send.getAttribute('class')))throw Error('dynamic_send_disabled');
+ await requireApproval('dynamic',dir);
+ await guard();
+ if(clean(await body.innerText())!==spec.caption||await items.count()!==spec.images.length||
+    await page.locator('.bili-pics-uploader__item.loading,.bili-pics-uploader__item.error').count())throw Error('dynamic_content_changed');
  const receipt=page.waitForResponse(r=>{const u=new URL(r.url());return u.origin==='https://api.bilibili.com'&&u.pathname==='/x/dynamic/feed/create/dyn'&&r.request().method()==='POST';},{timeout:25000}).then(async r=>{
   const j=await r.json();return j.code===0&&/^[1-9]\d{0,24}$/.test(j.data?.dyn_id_str||'')?'https://t.bilibili.com/'+j.data.dyn_id_str:null;
  }).catch(()=>null);
@@ -333,6 +352,10 @@ try {
    const receipt=page.getByText(/^(投稿成功|投递成功|稿件投递成功)[！!]?$/).filter({visible:true});
    if(await submit.count()!==1||!await submit.isEnabled()||await receipt.count())throw Error('submit_unavailable');
    await guard();await verifyMetadata();
+   await requireApproval('review',dir,process.argv[4]);
+   await guard();await verifyMetadata();
+   verifyDraftProof(spec,saved,page.url(),await checkRow());
+   if(await receipt.count())throw Error('submit_unavailable');
    await fs.writeFile(path.join(dir,'submit-intent'),new Date().toISOString(),{flag:'wx',mode:0o600});
    const observed={click:'started',platform:null,successText:false};
    const responses=[],pending=[];

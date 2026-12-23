@@ -1,10 +1,14 @@
-"""Consume only owner-authorized OA draft requests. No public submission action."""
+"""Consume authorized OA drafts, reviewed publications and dynamic posts."""
 import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import socket
+import re
+import stat
+import tempfile
+import urllib.error
 import shutil
 import subprocess
 import time
@@ -39,7 +43,6 @@ def sync_dir(path):
 
 def durable(path, data):
     """Persist a complete marker before the next external action."""
-    import tempfile
     if path.parent.resolve()!=path.parent or path.is_symlink() or path.exists():
         raise HubError('OA_CLAIM_PATH_CONFLICT', review=True)
     temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
@@ -217,7 +220,7 @@ def receive(job, folder):
 
 def dynamic_cycle():
     if reconcile_claim('dynamic'):
-        return
+        return 'inspect'
     storage = STATE/'dynamic'
     storage.mkdir(exist_ok=True, mode=0o700)
     def settle(folder):
@@ -229,11 +232,14 @@ def dynamic_cycle():
         marker.rename(folder/'reported')
         for picture in folder.glob('[0-8].jpg'):
             picture.unlink()
+        return state
+    inspection = False
     for marker in storage.glob('*/pending'):
-        settle(marker.parent)
+        if settle(marker.parent) != 'published':
+            inspection = True
     attempt,job = claim('dynamic')
     if not job:
-        return
+        return 'inspect' if inspection else None
     folder = storage/str(uuid.UUID(job['id']))
     folder.mkdir(mode=0o700)
     durable(folder/'pending',attempt)
@@ -248,17 +254,23 @@ def dynamic_cycle():
         (folder/'draft.json').write_text(json.dumps(spec))
         browser(folder, 'dynamic')
     finally:
-        settle(folder)
+        if settle(folder) != 'published':
+            inspection = True
+    if inspection:
+        return 'inspect'
 
 
 
 def reviewed_cycle():
     if reconcile_claim('review'):
-        return
+        return 'inspect'
+    outcome = None
     # Settle durable receipts before classifying a lost reservation as unknown.
     for marker in STATE.glob('*/publication-pending.json'):
         folder = marker.parent
         status = publication_status(folder)
+        if status != 'submitted':
+            outcome = 'inspect'
         rpc(status, marker.read_text(), str(uuid.UUID(folder.name)), review=True)
         marker.rename(folder/'publication-reported.json')
     rpc('recover', str(uuid.uuid4()), review=True)
@@ -271,7 +283,10 @@ def reviewed_cycle():
         try:
             browser(folder, 'publish', job['revision'])
         finally:
-            rpc(publication_status(folder), attempt, job['id'], review=True)
+            status = publication_status(folder)
+            if status != 'submitted':
+                outcome = 'inspect'
+            rpc(status, attempt, job['id'], review=True)
             marker.rename(folder/'publication-reported.json')
     for marker in STATE.glob('*/preview-request'):
         folder = marker.parent
@@ -284,11 +299,13 @@ def reviewed_cycle():
                 browser(folder, 'preview')
             except (subprocess.SubprocessError, OSError):
                 marker.rename(folder/'preview-blocked')
+                outcome = 'inspect'
                 print('preview requires inspection',folder.name,flush=True)
                 continue
         rpc('preview', report['attempt'], report['id'], review=True,
             data=base64.b64encode(image.read_bytes()).decode())
         marker.rename(folder/'preview-delivered')
+    return outcome
 
 
 def publication_status(folder):
@@ -304,13 +321,16 @@ def browser(folder, mode, *args):
 
 def cycle():
     if reconcile_claim("draft"):
-        return
+        return "inspect"
+    inspection = False
     # Before polling, settle local outcomes from any previous process exit.
     for marker in STATE.glob('*/pending.json'):
         record=json.loads(marker.read_text())
         folder=marker.parent
         outcome='saved' if (folder/'saved.json').is_file() else 'needs_check'
         rpc(outcome,record['attempt'],record['id'])
+        if outcome == 'needs_check':
+            inspection = True
         marker.rename(folder/'reported.json')
     # Remove only media with a saved receipt and an acknowledged outcome.
     for receipt in STATE.glob("*/saved.json"):
@@ -328,7 +348,7 @@ def cycle():
             media.unlink()
     attempt,job=claim('draft')
     if not job:
-        return
+        return 'inspect' if inspection else None
     job_id=str(uuid.UUID(job['id']))
     folder=STATE/job_id
     folder.mkdir(mode=0o700)
@@ -357,17 +377,93 @@ def cycle():
     marker.rename(folder/'reported.json')
     if state=='saved':
         (folder/(job_id+'.mp4')).unlink()
+    if inspection or state == 'needs_check':
+        return 'inspect'
 
+
+
+def check_selected(lane, identifier, revision):
+    """One final read under the existing worker identity, never a claim or retry."""
+    if lane not in ('review', 'dynamic') or not _canonical_id(identifier):
+        return False
+    if lane == 'review':
+        if not re.fullmatch('[0-9a-f]{64}', revision):
+            return False
+        folder, pending = STATE / identifier, 'publication-pending.json'
+    else:
+        if revision:
+            return False
+        folder, pending = STATE / 'dynamic' / identifier, 'pending'
+    marker = folder / pending
+    if folder.resolve() != folder or marker.is_symlink() or not marker.is_file() or marker.stat().st_size != 36:
+        return False
+    attempt = marker.read_text('ascii')
+    if not _canonical_id(attempt):
+        return False
+    result = rpc('check_publish', attempt, identifier, **LANES[lane][0], data=revision or None)
+    return (type(result) is dict and set(result) == {'allowed'} and result['allowed'] is True
+            and not marker.is_symlink() and marker.read_text('ascii') == attempt)
+
+
+def health_signal(lane, started, state, code):
+    """Bounded local evidence only. A telemetry failure must never replay an action."""
+    path = STATE / ('health-' + lane + '.json')
+    try:
+        if STATE.resolve() != STATE or path.is_symlink():
+            raise ValueError('unsafe path')
+        last = None
+        if path.exists():
+            st = path.lstat()
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > 1024:
+                raise ValueError('invalid signal file')
+            try:
+                prev = json.loads(path.read_bytes())
+                if isinstance(prev, dict) and prev.get('lane') == lane:
+                    at = prev.get('last_success_at')
+                    if type(at) is int and 0 < at <= started:
+                        last = at
+            except (ValueError, RecursionError):
+                print('oa', lane, 'OA_PREVIOUS_SAMPLE_INVALID', flush=True)
+        end = None if state == 'running' else int(time.time())
+        sample = dict(version=1, lane=lane, started_at=started, finished_at=end,
+                      last_success_at=end if state == 'succeeded' else last, state=state, code=code)
+        with tempfile.NamedTemporaryFile(dir=STATE, delete=False) as tmp:
+            try:
+                tmp.write(json.dumps(sample, allow_nan=False).encode('ascii'))
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                tmp.close()
+                os.replace(tmp.name, path)
+                sync_dir(STATE)
+            finally:
+                tmp.close()
+                Path(tmp.name).unlink(missing_ok=True)
+    except (OSError, ValueError, RuntimeError):
+        print('oa', lane, 'OA_HEALTH_WRITE_FAILED', flush=True)
+
+
+def failure_signal(exc):
+    if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403):
+        return 'auth_failed', 'AUTH'
+    if isinstance(exc, HubError) and exc.code.startswith('OA_CLAIM_'):
+        return 'unresolved', 'INTENT'
+    if isinstance(exc, (TimeoutError, ConnectionError, urllib.error.URLError)):
+        return 'failed', 'TRANSPORT'
+    return 'failed', 'INTERNAL'
 
 def run_cycles():
     # A failed channel may not skip other independently authorized work.
     for lane,consume in (('dynamic',dynamic_cycle),('draft',cycle),('review',reviewed_cycle)):
+        started = int(time.time())
+        health_signal(lane, started, 'running', 'NONE')
         try:
-            consume()
-        except HubError as exc:
-            print('oa',lane,exc.code,flush=True)
+            outcome = consume()
         except Exception as exc:
-            print('oa',lane,type(exc).__name__,flush=True)
+            state, code = failure_signal(exc)
+            print('oa', lane, exc.code if isinstance(exc, HubError) else type(exc).__name__, flush=True)
+        else:
+            state, code = ('unresolved', 'RECEIPT') if outcome == 'inspect' else ('succeeded', 'NONE')
+        health_signal(lane, started, state, code)
 
 
 def run():

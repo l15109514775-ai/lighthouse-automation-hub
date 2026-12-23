@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import json
 import math
+import os
+from pathlib import Path
+import stat
 import subprocess
 import sys
 import time
@@ -20,6 +23,14 @@ MAX_EVENTS = 2048
 POLL_UNIT = 'subtitle-poller.service'
 CLEANUP_ERROR = 'subtitle_cleanup_last_error.json'
 CLEANUP_WARNING = 'Subtitle retention cleanup incomplete'
+CLEANUP_RESULT = Path('/opt/subtitlebot/data/subtitle_cleanup_last_result.json')
+CLEANUP_MAX_BYTES = 4096
+CLEANUP_PHASES = {
+    'cleanup_succeeded': {('ok', 'verified')},
+    'cleanup_failed': {('not_started', 'not_started'), ('failed', 'not_started'), ('ok', 'failed')},
+    'cleanup_incomplete': {('ok', reason) for reason in
+                           ('deadline', 'batch_limit', 'unconfirmed', 'blocked', 'deferred')},
+}
 # The host schedules polling at xx:00:10, cleanup at 00:01 and 12:01 Beijing.
 SLOTS = {'subtitle': (14400, 10), 'cleanup': (43200, 60)}
 
@@ -48,12 +59,23 @@ class Evidence:
     failed: set[int] = field(default_factory=set)
     uncertain: int = 0
     service: tuple[int, bool] | None = None
+    phases: dict[tuple[int, str], tuple[str, str]] = field(default_factory=dict)
 
     def add(self, clock, at, failed):
         if at > clock + 60:
             raise ValueError()
         self.sampled = max(self.sampled, clock)
-        (self.failed if failed else self.succeeded).add(at)
+        if failed is None:
+            self.uncertain = max(self.uncertain, at)
+        else:
+            (self.failed if failed else self.succeeded).add(at)
+
+
+def cleanup_phases(event):
+    pair = (event['retention'], event['objects'])
+    if pair not in CLEANUP_PHASES[event['event']]:
+        raise ValueError()
+    return pair
 
 
 def observe(sample, lanes, now):
@@ -100,8 +122,11 @@ def observe(sample, lanes, now):
             observed_event(event, epoch(timestamp), clock, poll, journal=True)
     for event in sample.get('records', []):
         at = epoch(event['at'])
-        if event['event'] in ('cleanup_succeeded', 'cleanup_failed'):
-            cleanup.add(clock, at, event['event'] == 'cleanup_failed')
+        tag = event['event']
+        if tag in CLEANUP_PHASES:
+            if 'retention' in event or 'objects' in event:
+                cleanup.phases[at, tag] = cleanup_phases(event)
+            cleanup.add(clock, at, None if tag == 'cleanup_incomplete' else tag == 'cleanup_failed')
         else:
             observed_event(event, at, clock, poll, journal=False)
 
@@ -144,6 +169,10 @@ def classify(name, evidence, now):
         latest_outcome = 'failed' if bad >= good else 'observed'
     else:
         latest_outcome = 'unknown'
+    # In a tie a failure outranks an incomplete pass, which outranks success.
+    incomplete = name == 'cleanup' and evidence.uncertain >= good and evidence.uncertain > bad
+    if incomplete:
+        latest_outcome = 'incomplete'
     streak = 0
     if bad and bad >= good:
         while by_slot.get(last_slot - period * streak, (0, False))[1]:
@@ -156,7 +185,7 @@ def classify(name, evidence, now):
         state = 'sample_stale'
     elif evidence.service and now-evidence.service[0] <= MAX_AGE and not evidence.service[1]:
         state = 'inactive'
-    elif evidence.uncertain >= latest and evidence.uncertain:
+    elif incomplete or (name == 'subtitle' and evidence.uncertain >= latest and evidence.uncertain):
         state = 'unverified'
     elif not latest:
         state = 'no_evidence'
@@ -168,13 +197,20 @@ def classify(name, evidence, now):
         state = 'repeated_failure' if streak >= 2 else 'failed'
     else:
         state = 'sleeping' if now < next_at else 'due'
-    return {
+    result = {
         'state': state, 'sampled_at': evidence.sampled or None,
         'sample_age_seconds': age, 'period_seconds': period,
         'last_observed_at': good or None, 'last_failure_at': bad or None,
         'last_outcome': latest_outcome, 'next_expected_at': next_at,
         'failed_slots': streak, 'current_failure': state in ('failed', 'repeated_failure', 'inactive', 'overdue'),
     }
+    if name == 'cleanup' and evidence.phases:
+        at = max(latest, evidence.uncertain)
+        tag = 'cleanup_succeeded' if latest_outcome == 'observed' else 'cleanup_' + latest_outcome
+        phases = evidence.phases.get((at, tag))
+        if phases:
+            result['last_pass'] = {'at': at, 'retention': phases[0], 'objects': phases[1]}
+    return result
 
 
 def summarize(samples, *, now=None):
@@ -202,6 +238,63 @@ def journal():
     return {'clock': time.time(), 'journal': documents(result.stdout)}
 
 
+def read_cleanup_result(path):
+    """Only the live plugin's small, atomically replaced, root-owned marker."""
+    if os.name != 'posix' or not path.is_absolute() or '..' in path.parts:
+        raise ValueError()
+    try:
+        for directory in reversed(path.parents):
+            info = directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                raise ValueError()
+        initial = path.lstat()
+    except FileNotFoundError:
+        return None
+    if (not stat.S_ISREG(initial.st_mode) or initial.st_uid != 0 or initial.st_nlink != 1
+            or stat.S_IMODE(initial.st_mode) not in (0o400, 0o600)
+            or not 0 < initial.st_size <= CLEANUP_MAX_BYTES):
+        raise ValueError()
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as src:
+        before = os.fstat(src.fileno())
+        if not os.path.samestat(initial, before) or initial.st_ctime_ns != before.st_ctime_ns:
+            raise ValueError()
+        raw = src.read(CLEANUP_MAX_BYTES + 1)
+        after = os.fstat(src.fileno())
+    if (len(raw) != initial.st_size or before.st_ctime_ns != after.st_ctime_ns
+            or not os.path.samestat(after, path.lstat())):
+        raise ValueError()
+    return raw, int(initial.st_mtime)
+
+
+def cleanup_sample(path):
+    value = read_cleanup_result(path)
+    if value is None:
+        return None
+    raw, mtime = value
+
+    def unique(items):
+        obj = dict(items)
+        if len(obj) != len(items):
+            raise ValueError()
+        return obj
+
+    doc = json.loads(raw, object_pairs_hook=unique)
+    if (not isinstance(doc, dict) or set(doc) != {'clock', 'records'}
+            or not isinstance(doc['records'], list) or len(doc['records']) != 1):
+        raise ValueError()
+    event = doc['records'][0]
+    if not isinstance(event, dict) or set(event) != {'at', 'event', 'objects', 'retention'}:
+        raise ValueError()
+    cleanup_phases(event)
+    now = int(time.time())
+    if (type(event['at']) is not int or type(doc['clock']) is not int
+            or doc['clock'] != event['at'] or not 0 < event['at'] <= now
+            or abs(mtime - event['at']) > 60):
+        raise ValueError()
+    # Reading this live marker samples the lane now. The event itself never moves.
+    return {'clock': now, 'records': [event]}
+
+
 def documents(raw):
     if len(raw) > MAX_BYTES:
         raise ValueError()
@@ -213,7 +306,8 @@ def documents(raw):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--journal', action='store_true', help='Read only the local subtitle poller journal')
+    parser.add_argument('--journal', action='store_true', help='Read the local poller journal and cleanup result')
+    parser.add_argument('--cleanup-result', type=Path, help='Read an absolute path to a protected live cleanup result')
     parser.add_argument('--stdin', action='store_true', help='Read timestamped JSON snapshots, one per line')
     args = parser.parse_args(argv)
     try:
@@ -224,9 +318,23 @@ def main(argv=None):
                 samples.append(journal())
             except (OSError, ValueError, subprocess.SubprocessError):
                 journal_failed = True
+        cleanup_unavailable = False
+        if args.journal or args.cleanup_result is not None:
+            try:
+                sample = cleanup_sample(args.cleanup_result or CLEANUP_RESULT)
+                if sample is not None:
+                    samples.append(sample)
+            except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
+                cleanup_unavailable = True
         if not samples:
             raise ValueError()
         report = summarize(samples)
+        if cleanup_unavailable and 'cleanup' not in report['failures']:
+            report['checks']['cleanup']['state'] = 'unverified'
+            if 'cleanup' not in report['incomplete']:
+                report['incomplete'].append('cleanup')
+            if report['status'] == 'ok':
+                report['status'] = 'unknown'
         if journal_failed:
             report['code'] = 'OA_JOURNAL_UNAVAILABLE'
             if report['status'] == 'ok':

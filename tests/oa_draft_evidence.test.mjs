@@ -94,3 +94,19 @@ test('preview and publish cannot refill the editor or change its category',async
   assert.ok(source.includes(fragment));
  assert.ok(source.indexOf('const proof=draftProof(spec,page.url()')<source.indexOf("await freshEvidence(dir,'saved.json'"));
 });
+
+test('final authorization check runs before either external intent and never falls back',async()=>{
+ const {requireApproval}=await import('../adapters/oa_private_draft.mjs');
+ const source=await fs.readFile(new URL('../adapters/oa_private_draft.mjs',import.meta.url),'utf8');
+ for(const [lane,marker] of [['dynamic','intent'],['review','submit-intent']]){
+  const check=source.indexOf("await requireApproval('"+lane+"',dir");
+  assert.ok(check>0&&check<source.indexOf("await fs.writeFile(path.join(dir,'"+marker+"'"));
+  const revision=lane==='dynamic'?'':'b'.repeat(64);
+  let calls=0;
+  await assert.rejects(requireApproval(lane,'/synthetic/'+id,revision,async (cmd,args,opts)=>{
+   calls++; assert.equal(cmd,'python');assert.deepEqual(args.slice(-3),[lane,id,revision]);
+   assert.equal(opts.timeout,25000);throw Error('private');
+  }),/^Error: oa_authorization_unconfirmed$/);
+  assert.equal(calls,1);
+ }
+});

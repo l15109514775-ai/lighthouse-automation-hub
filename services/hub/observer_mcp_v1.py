@@ -389,6 +389,56 @@ def oa_view(source, now, generated_at):
     return {**base,'availability':'current','checks':checks}
 
 
+TOKYO_RUN_LIMITS = {'draft': 5400, 'dynamic': 900, 'review': 900}
+TOKYO_PERIOD = 4 * 3600
+
+
+class TokyoSignal(PublicModel):
+    model_config = ConfigDict(extra='forbid')
+    version: Annotated[int, Field(ge=1, le=1)]
+    lane: Literal['draft', 'dynamic', 'review']
+    state: Literal['running', 'succeeded', 'failed', 'auth_failed', 'unresolved']
+    code: Literal['NONE', 'AUTH', 'INTENT', 'TRANSPORT', 'INTERNAL', 'RECEIPT', 'LOCK']
+    started_at: Count
+    finished_at: Count | None
+    last_success_at: Count | None
+
+
+def tokyo_view(source, now, generated_at):
+    """Recheck evidence against the current Beijing slot, even on a fresh snapshot."""
+    # UTC+8 is exactly two four-hour periods ahead of UTC.
+    slot = int(now) // TOKYO_PERIOD * TOKYO_PERIOD
+    checks = {}
+    for lane, limit in TOKYO_RUN_LIMITS.items():
+        check = checks[lane] = {'state':'unknown', 'current_failure':False, 'last_success_at':None,
+                                'next_expected_at':slot + TOKYO_PERIOD}
+        item = source.get(lane)
+        if not item:
+            continue
+        started, finished, success = item['started_at'], item['finished_at'], item['last_success_at']
+        state, code = item['state'], item['code']
+        if (any(not 0 < t <= min(generated_at, now) for t in (started, finished, success) if t is not None)
+                or (state == 'running') != (finished is None)
+                or finished is not None and finished < started
+                or (code == 'NONE') != (state in ('running', 'succeeded'))
+                or (code == 'AUTH') != (state == 'auth_failed')
+                or (success != finished if state == 'succeeded' else success is not None and success > started)):
+            continue
+        check.update(started_at=started, finished_at=finished, last_success_at=success)
+        if (finished is not None and finished < slot) or (finished is None and now-started >= TOKYO_PERIOD):
+            check['state'] = 'stale'
+            continue
+        if state == 'running' and now-started > limit:
+            state = 'overdue'
+        check.update(state=state, code=code, current_failure=state in ('failed', 'auth_failed'))
+    states = {item['state'] for item in checks.values()}
+    status = 'ok' if states == {'succeeded'} else 'unknown'
+    if states & {'failed', 'auth_failed', 'unresolved'}:
+        status = 'attention'
+    return {'scope':'tokyo_oa_cycles', 'status':status, 'timezone':'Asia/Shanghai',
+            'period_seconds':TOKYO_PERIOD, 'checks':checks}
+
+
 class Snapshot(PublicModel):
     version: Literal['lighthouse-observer-snapshot-v1']
     generated_at: Nonnegative
@@ -405,6 +455,7 @@ class Snapshot(PublicModel):
     daily_report: DailyReport
     backup: Backup
     oa_health: OASource | None = None
+    oa_tokyo: dict[str, TokyoSignal] = Field(default_factory=dict)
     youtube_acquisition: Acquisition | None = None
     youtube_rss: RssObservation | None = None
     diagnostics_version: Literal[1] | None = None
@@ -421,6 +472,20 @@ class Snapshot(PublicModel):
         except ValidationError:
             # Don't let a malformed optional projection mask unrelated jobs.
             return OASource(availability='unavailable')
+
+    @field_validator('oa_tokyo', mode='before')
+    @classmethod
+    def optional_tokyo(cls, value):
+        result = {}
+        if isinstance(value, dict):
+            for name in TOKYO_RUN_LIMITS:
+                try:
+                    item = TokyoSignal.model_validate(value.get(name))
+                    if item.lane == name:
+                        result[name] = item
+                except ValidationError:
+                    continue
+        return result
 
 
 def unique_object(pairs):
@@ -465,6 +530,7 @@ class SnapshotReader:
                 return {**base, 'availability': 'stale', 'reason': 'SNAPSHOT_STALE'}, None
             result = snapshot.model_dump()
             result['oa_health'] = oa_view(result['oa_health'], now, observed)
+            result['oa_tokyo'] = tokyo_view(result['oa_tokyo'], now, observed)
             for job in result['jobs'] + result['failures']:
                 progress = job['progress']; at = progress['observed_at']
                 usable = (job['job_type'] == 'youtube_replay_download_v4' and job['state'] == 'processing'
@@ -747,6 +813,28 @@ def current_incidents(body):
             add('oa_health','observation',code,'observe','warning',
                 channel=channel, dedup_key='oa_health:'+channel, evidence=signal)
             issues[-1].update(summary=summary, next_action='核对更新后的本机日志和在途任务。不要据此重跑或清理。')
+    tokyo = body.get('oa_tokyo') or {}
+    if 'scope' not in tokyo:
+        tokyo = tokyo_view(tokyo, body['generated_at'], body['generated_at'])
+    for channel, label in (('draft','草稿'), ('dynamic','动态'), ('review','复核')):
+        signal = tokyo['checks'][channel]
+        state = signal['state']
+        if state == 'overdue':
+            category, summary = 'observation', '本轮处理时间较长，尚未看到结束记录。'
+        elif state == 'unresolved':
+            category, summary = 'publish_result', '本轮仍有待核实的操作或回执。'
+        elif state == 'auth_failed':
+            category, summary = 'auth', '本轮授权检查失败。'
+        elif state == 'failed':
+            category = {'TRANSPORT':'network', 'INTENT':'publish_result',
+                        'RECEIPT':'publish_result'}.get(signal['code'], 'service')
+            summary = '本轮处理报告异常，业务结果待核实。'
+        else:
+            continue
+        add('oa_tokyo', category, f'OA_TOKYO_{channel.upper()}_{state.upper()}', 'observe', 'warning',
+            channel=channel, dedup_key='oa_tokyo:'+channel, evidence=signal)
+        issues[-1].update(summary='东京 OA '+label+'通道'+summary,
+                          next_action='核对在途操作、授权状态及原任务回执。不要据此重跑或重投。')
     backup=body['backup']
     forecast=backup.get('headroom') or {}
     level=forecast.get('status')
@@ -796,6 +884,7 @@ def create_server(snapshot_path=None):
     server = FastMCP('Lighthouse Status', log_level='WARNING', instructions=(
         'Read-only server snapshots, not live platform queries. Report availability and snapshot age. '
         'Report Shanghai oa_health separately. Missing or stale OA samples are not evidence of recovery. '
+        'Report oa_tokyo channels independently. A successful poll cannot settle earlier tasks. Never resubmit. '
         'A polling cycle cannot prove delivery, cleanup of an object or publication. '
         'Read incidents across RSS candidates, replay FIFO, jobs, acquisition, backup and infrastructure even when failures is empty. '
         'For RSS report last_success_at, held_count and next_check_at separately from the last scheduler tick. '
@@ -824,7 +913,7 @@ def create_server(snapshot_path=None):
             attention = ((plan.get('attention') if plan and plan.get('normal_wait') else None) or
                          (replay.get('attention') if normal_wait else None))
             replays.append({**replay, 'normal_wait': normal_wait, 'attention': attention})
-        return {**meta, **{key: body[key] for key in ('health', 'system', 'containers', 'pipelines', 'backup','youtube_acquisition','youtube_rss','oa_health')},
+        return {**meta, **{key: body[key] for key in ('health', 'system', 'containers', 'pipelines', 'backup','youtube_acquisition','youtube_rss','oa_health','oa_tokyo')},
                 'replays': replays, 'waiting': body.get('waiting', []), **incident_view(body,100)}
 
     @server.tool(annotations=read)
@@ -864,7 +953,7 @@ def create_server(snapshot_path=None):
                  not job.get('normal_wait') and
                  job['state'] in ('failed', 'awaiting_review', 'publish_unknown', 'auth_expired', 'upload_pending')]
         return {**meta, 'failures': items[:limit], 'matching_in_snapshot': len(items),
-                'oa_health':body['oa_health'], **incident_view(body,limit)}
+                'oa_health':body['oa_health'], 'oa_tokyo':body['oa_tokyo'], **incident_view(body,limit)}
 
     @server.tool(annotations=read)
     def get_daily_report() -> dict:

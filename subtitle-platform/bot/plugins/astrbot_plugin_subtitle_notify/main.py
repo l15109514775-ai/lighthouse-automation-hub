@@ -14,7 +14,7 @@ from astrbot.api.star import Context, Star, register
 from .outbox import Outbox, notification_text, approval_events, approval_text
 from .schedule import claim_slot, MANAGED_LABEL as LABEL, cleanup_due
 from .job_outbox import JobReceipts, job_events, position, same_event
-from .cleanup_worker import cleanup_pass
+from .cleanup_worker import CleanupProgress, cleanup_pass
 from .results import result_events, result_text
 
 BASE=Path('/AstrBot/data')
@@ -403,15 +403,33 @@ class SubtitleNotify(Star):
             except Exception as exc:
                 save_state(self.base/'subtitle_result_last_error.json',{'error_type':type(exc).__name__})
                 logger.warning('Subtitle result notification unavailable; no automatic resend of uncertain deliveries.')
-            try:
-                state=read_state(self.state_path)
-                if cleanup and state.get('cleanup_enabled') and state.get('owner_sender'):
-                    await cleanup_pass(self.config(),state['owner_sender'],deadline)
-            except asyncio.CancelledError:raise
-            except Exception as exc:
-                save_state(self.base/'subtitle_cleanup_last_error.json',{'error_type':type(exc).__name__})
-                logger.warning('Subtitle retention cleanup incomplete; reconcile exact objects next scheduled check.')
+            if cleanup:
+                await self.cleanup_tick(deadline)
             await asyncio.sleep(15)
+
+    async def cleanup_tick(self, deadline):
+        progress = CleanupProgress()
+        failed = False
+        try:
+            state = read_state(self.state_path)
+            if not state.get('cleanup_enabled') or not state.get('owner_sender'):
+                return
+            await cleanup_pass(self.config(), state['owner_sender'], deadline, progress=progress)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            failed = True
+            logger.warning('Subtitle retention cleanup incomplete; reconcile exact objects next scheduled check.')
+            try:
+                save_state(self.base/'subtitle_cleanup_last_error.json', {'error_type': type(exc).__name__})
+            except OSError:
+                logger.warning('Subtitle cleanup error marker unavailable.')
+        try:
+            save_state(self.base/'subtitle_cleanup_last_result.json',
+                       progress.sample(int(time.time()), failed=failed))
+        except OSError:
+            logger.warning('Subtitle cleanup observation unavailable.')
+
     @filter.event_message_type(filter.EventMessageType.ALL,priority=110)
     async def message(self,event:AstrMessageEvent):
         parts=event.get_message_str().strip().removeprefix('/').split(maxsplit=1)
