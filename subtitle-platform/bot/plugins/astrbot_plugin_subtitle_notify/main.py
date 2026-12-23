@@ -12,7 +12,8 @@ from astrbot.api import logger
 from astrbot.api.event import filter, AstrMessageEvent
 from astrbot.api.star import Context, Star, register
 from .outbox import Outbox, notification_text, approval_events, approval_text
-from .schedule import claim_slot, LABEL
+from .schedule import claim_slot, MANAGED_LABEL as LABEL, cleanup_due
+from .job_outbox import JobReceipts, job_events, position, same_event
 from .cleanup_worker import cleanup_pass
 from .results import result_events, result_text
 
@@ -40,7 +41,7 @@ def save_state(path,state):
         json.dump(state,f);f.flush();os.fsync(f.fileno())
     os.replace(temp,path)
 
-@register('subtitle_notify','Subtitle Workspace','组长绑定的新字幕申请提醒（固定接口，无模型）','1.4.0')
+@register('subtitle_notify','Subtitle Workspace','组长绑定的申请和字幕进度提醒（逐人回执）','1.5.0')
 class SubtitleNotify(Star):
     def __init__(self,context:Context):
         super().__init__(context)
@@ -77,7 +78,7 @@ class SubtitleNotify(Star):
             if approval:raise ValueError('Conflicting feed')
             url=GATEWAY.replace('st_qq_notification_feed','st_qq_result_feed')
         body={'p_key':conf['gateway_key'],'p_sender':sender,'p_after':after,'p_after_id':after_id}
-        if approval or result:body['p_ids']=ids
+        if approval or result or (job and ids is not None):body['p_ids']=ids
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as client:
             async with client.post(url,headers={'Authorization':'Bearer '+conf['publishable_key']},
                 json=body,allow_redirects=False) as response:
@@ -202,36 +203,171 @@ class SubtitleNotify(Star):
                 except BaseException:
                     box.uncertain(rows);raise
             finally:box.close()
+    def save_binding(self, state):
+        """Invalidate any fetch started before this owner command."""
+        old = read_state(self.state_path)
+        fields = ('enabled','job_enabled','owner_sender','platform_id','private_target','dual')
+        if any(state.get(k) != old.get(k) for k in fields):
+            # Commands do not replay old jobs across an owner change or pause.
+            state['job_active_from'] = time.time()
+        state['job_binding_revision'] = secrets.token_hex(16)
+        save_state(self.state_path,state)
+
+    def job_summary(self, state):
+        box = JobReceipts(self.base/'subtitle_notifications.sqlite3',state.get('job_cursor'))
+        try:
+            counts = box.status()
+            return ('；任务通知逐人回执已确认 '+str(counts.get('sent',0))
+                    +'，待核对 '+str(counts.get('sending',0)+counts.get('uncertain',0))
+                    +'，未发待查 '+str(counts.get('held',0))
+                    +'，不适用 '+str(counts.get('skipped',0)))
+        finally:
+            box.close()
+
+    async def job_member_lookup(self, conf, sender):
+        url = GATEWAY.replace('st_qq_notification_feed','st_qq_member_lookup')
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as client:
+            async with client.post(url,headers={'Authorization':'Bearer '+conf['publishable_key']},
+                json={'p_key':conf['gateway_key'],'p_sender':sender},allow_redirects=False) as response:
+                if response.status != 200:
+                    raise ValueError('Member binding lookup rejected')
+                raw = await response.content.read(2049)
+                if len(raw) > 2048:
+                    raise ValueError('Invalid member lookup size')
+                value = json.loads(raw)
+                if not isinstance(value,dict) or 'member_id' not in value:
+                    raise ValueError('Invalid member lookup')
+                return value['member_id']
+
+    def job_binding_current(self, original, conf):
+        state = read_state(self.state_path)
+        fields = ('enabled','owner_sender','platform_id','private_target','job_enabled','dual','target',
+                  'job_active_from','job_binding_revision')
+        return self.config() == conf and all(original.get(k) == state.get(k) for k in fields)
+
+    def job_link(self, member):
+        path = self.base/'subtitle_member_links.json'
+        if path.is_symlink():
+            raise ValueError('Unexpected member link file')
+        links = read_state(path)
+        return links.get(member)
+
+    async def job_recipient(self, box, state, conf, event, lane):
+        """Each recipient has an independent intent before any QQ API call."""
+        if not box.pending(event,lane):
+            return
+        if position(event['created_at'],event['id'])[0].timestamp() < state.get('job_active_from',0):
+            box.reserve(event,lane,state='skipped',reason='prior_activation')
+            return
+        target = state['private_target']
+        platform = conf['platform_id']
+        if lane == 'member':
+            if event['member_id'] == event['owner_id'] or not event['member_eligible']:
+                box.reserve(event,lane,state='skipped',reason='not_separate_or_not_linked')
+                return
+            link = self.job_link(event['member_id'])
+            if (not isinstance(link,dict) or link.get('platform_id') != platform
+                    or not isinstance(link.get('openid'),str) or not link['openid']
+                    or link['openid'] == target['openid']):
+                box.reserve(event,lane,state='held',reason='member_binding_unavailable')
+                return
+            target = {'mode':'private','openid':link['openid']}
+            linked = await self.job_member_lookup(conf,sender_hash(platform,target['openid']))
+            if linked != event['member_id']:
+                box.reserve(event,lane,state='held',reason='member_binding_changed')
+                return
+        # A fresh scoped feed proves current owner permission, project scope,
+        # recipient activation and event identity. No recipient checks on idle polls.
+        live = job_events(await self.feed(conf,state['owner_sender'],job=True,ids=[event['id']]))
+        if len(live) != 1 or not same_event(event,live[0]):
+            box.reserve(event,lane,state='held',reason='event_no_longer_current')
+            return
+        if lane == 'member' and (not live[0]['member_eligible'] or self.job_link(event['member_id']) != link):
+            box.reserve(event,lane,state='held',reason='member_binding_changed')
+            return
+        if not self.job_binding_current(state,conf):
+            return
+        text = job_text(live[0])
+        if not box.reserve(event,lane,sender_hash(platform,target['openid'])):
+            return
+        cancelled = object()
+
+        async def dispatch():
+            # wait_for schedules this coroutine on the next loop turn. A stop
+            # command or an updated link may have won the race in between.
+            if not self.job_binding_current(state,conf) or (
+                    lane == 'member' and self.job_link(event['member_id']) != link):
+                return cancelled
+            return await self.send(conf,target,text)
+
+        try:
+            receipt = await asyncio.wait_for(dispatch(),timeout=20)
+            if receipt is cancelled:
+                box.before_send_cancel(event['id'],lane)
+                return
+            if not receipt:
+                raise ValueError('QQ receipt missing')
+            box.finish(event['id'],lane,receipt)
+        except BaseException:
+            box.finish(event['id'],lane)
+            raise
+
     async def job_tick(self):
-        state=read_state(self.state_path)
-        if not (state.get('enabled') and state.get('job_enabled',True)):return
-        target=state.get('private_target') or {}
-        if target.get('mode')!='private':return
-        conf=self.config()
-        if state.get('platform_id')!=conf['platform_id']:return
-        cursor=state.get('job_cursor') or {}
-        value=await self.feed(conf,state['owner_sender'],cursor.get('at'),cursor.get('id'),job=True)
-        links_path=Path('/AstrBot/data/subtitle_member_links.json')
-        links=json.loads(links_path.read_text(encoding='utf-8')) if links_path.exists() else {}
-        for event in value.get('events') or []:
-            await self.send(conf,target,job_text(event))
-            member=links.get(str(event.get('member_id')))
-            if member and member.get('openid') and member.get('openid')!=target.get('openid'):
-                try:
-                    await self.send(conf,{'mode':'private','openid':member['openid']},job_text(event))
-                except Exception:
-                    pass
-            state['job_cursor']={'at':event.get('created_at'),'id':event.get('id')}
-            save_state(self.state_path,state)
+        # The network must not prevent a concurrent owner stop or rebind command.
+        # SQLite owns the cursor. Never write stale settings back to the JSON file.
+        state = read_state(self.state_path)
+        if not (state.get('enabled') and state.get('job_enabled',True)):
+            return
+        target = state.get('private_target') or {}
+        if target.get('mode') != 'private' or (
+                state.get('dual') is False and state.get('target') != target):
+            return
+        conf = self.config()
+        if state.get('platform_id') != conf['platform_id'] or not target.get('openid') or (
+                sender_hash(conf['platform_id'],target['openid']) != state.get('owner_sender')):
+            raise ValueError('Job owner binding changed')
+        box = JobReceipts(self.base/'subtitle_notifications.sqlite3',state.get('job_cursor'))
+        try:
+            deadline = time.monotonic() + 120
+            after,aid = box.cursor()
+            events = job_events(await self.feed(conf,state['owner_sender'],after,aid,job=True))
+            had_error = False
+            before = box.status()
+            for event in events:
+                if after and position(event['created_at'],event['id']) <= position(after,aid):
+                    continue
+                for lane in ('owner','member'):
+                    if time.monotonic() >= deadline or not self.job_binding_current(state,conf):
+                        return
+                    try:
+                        await self.job_recipient(box,state,conf,event,lane)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        logger.warning('Subtitle job notice exception type: '+type(exc).__name__)
+                        # A pre-send failure has no uncertain QQ write, but requires
+                        # operator visibility. Sending/unknown receipts stay intact.
+                        box.reserve(event,lane,state='held',reason='preflight_unavailable')
+                        had_error = True
+                    if not self.job_binding_current(state,conf):
+                        return
+                box.advance(event)
+            counts = box.status()
+            if had_error or any(counts.get(k,0)>before.get(k,0) for k in ('sending','uncertain','held')):
+                logger.warning('Subtitle job notices need review. Inspect recipient status. No uncertain resend.')
+        finally:
+            box.close()
+
     async def run(self):
         while True:
+            if not claim_slot(self.base/'subtitle_notification_schedule.sqlite3', managed=True):
+                await asyncio.sleep(15);continue
+            cleanup = cleanup_due()
             try:
                 await self.job_tick()
             except asyncio.CancelledError:raise
             except Exception as exc:
                 save_state(self.base/'subtitle_job_last_error.json',{'error_type':type(exc).__name__})
-            if not claim_slot(self.base/'subtitle_notification_schedule.sqlite3'):
-                await asyncio.sleep(15);continue
             deadline=asyncio.get_running_loop().time()+240
             try:
                 for _ in range(50):
@@ -242,8 +378,6 @@ class SubtitleNotify(Star):
             except Exception as exc:
                 result={'error_type':type(exc).__name__}
                 if type(exc).__name__=='ServerError':
-                    safe=re.sub(r'https?://\S+','[url]',str(exc))
-                    result['api_error_message']=re.sub(r'[0-9a-fA-F]{24,}','[redacted]',safe)[:200]
                     if str(exc)=='主动消息失败，无权限':
                         async with self.lock:
                             state=read_state(self.state_path)
@@ -271,7 +405,7 @@ class SubtitleNotify(Star):
                 logger.warning('Subtitle result notification unavailable; no automatic resend of uncertain deliveries.')
             try:
                 state=read_state(self.state_path)
-                if state.get('cleanup_enabled') and state.get('owner_sender'):
+                if cleanup and state.get('cleanup_enabled') and state.get('owner_sender'):
                     await cleanup_pass(self.config(),state['owner_sender'],deadline)
             except asyncio.CancelledError:raise
             except Exception as exc:
@@ -303,14 +437,14 @@ class SubtitleNotify(Star):
                     state['target']={'mode':'group','openid':event.get_group_id(),'mention':event.get_sender_id()}
                     # Validate mention syntax before enabling; no message is sent yet.
                     notification_text([('00000000-0000-4000-8000-000000000000','00000000-0000-4000-8000-000000000000')],state['target']['mention'])
-                    state.pop('pair',None);state.pop('blocked_reason',None);state['enabled']=True;save_state(self.state_path,state)
+                    state.pop('pair',None);state.pop('blocked_reason',None);state['enabled']=True;self.save_binding(state)
                     yield event.plain_result('已将当前群设为字幕申请提醒群，并在提醒中提及本次绑定人。仅通知新提交的申请；审批和启动仍需组长人工操作。');return
                 if event.get_group_id() or not event.is_private_chat():
                     yield event.plain_result('通知设置和状态请由组长私聊本机器人操作。');return
                 sender=sender_hash(conf['platform_id'],event.get_sender_id())
                 await self.feed(conf,sender) # Live owner role + binding + enabled scope, every command.
                 if command=='字幕通知关闭':
-                    state['enabled']=False;state.pop('pair',None);save_state(self.state_path,state)
+                    state['enabled']=False;state.pop('pair',None);self.save_binding(state)
                     yield event.plain_result('已停止自动提醒，历史发送记录保留。');return
                 if command=='字幕通知状态':
                     if state.get('ledger_initialized') and not (self.base/'subtitle_notifications.sqlite3').is_file():
@@ -343,6 +477,8 @@ class SubtitleNotify(Star):
                             finally:box.close()
                             summary+='；云端结果私聊已确认 '+str(results.get('sent',0))+'；待发 '+str(results.get('queued',0))+'；待核对 '+str(results.get('sending',0)+results.get('uncertain',0))
                         else:summary+='；云端结果私聊等待首次检查'
+                    if state.get('private_target') and (self.base/'subtitle_notifications.sqlite3').is_file():
+                        summary += self.job_summary(state)
                     yield event.plain_result(summary+'；自动检查：'+LABEL+'。结果待核对时仅暂停对应通道，避免重复。');return
                 if arg not in ('群聊','私聊','双通道'):
                     yield event.plain_result('请发送「字幕通知设置 群聊」「字幕通知设置 私聊」或「字幕通知设置 双通道」。');return
@@ -369,19 +505,19 @@ class SubtitleNotify(Star):
                         finally:box.close()
                     state.update(dual=True,enabled=True,private_ledger_initialized=True,
                         private_target={'mode':'private','openid':event.get_sender_id()})
-                    state.pop('blocked_reason',None);save_state(self.state_path,state)
+                    state.pop('blocked_reason',None);self.save_binding(state)
                     yield event.plain_result('已开启群聊+私聊双通道：'+LABEL+'检查新申请，群内@绑定人，同时私聊你。两路分别记录回执；不会重发历史申请或自动审批。');return
                 state.update(platform_id=conf['platform_id'],owner_sender=sender)
                 state['dual']=False
                 if arg=='私聊':
                     self.ensure_ledger(state)
                     state.update(enabled=True,target={'mode':'private','openid':event.get_sender_id()});state.pop('pair',None);state.pop('blocked_reason',None)
-                    save_state(self.state_path,state)
+                    self.save_binding(state)
                     yield event.plain_result('新申请将私聊提醒你；'+LABEL+'检查。不会自动审批或启动模型。');return
                 code=secrets.token_hex(16)
                 self.ensure_ledger(state)
                 state['pair']={'hash':hashlib.sha256(code.encode()).hexdigest(),'until':time.time()+600}
-                save_state(self.state_path,state)
+                self.save_binding(state)
                 yield event.plain_result('十分钟内，在目标群 @本机器人发送以下一次性绑定指令，请勿转发到其他群：\n字幕通知绑定 '+code)
         except (OSError,ValueError,KeyError,aiohttp.ClientError,asyncio.TimeoutError):
             yield event.plain_result('通知配置暂不可用：需网站启用受限通知权限，且当前QQ仍绑定有效组长身份。未更改任务或审批。')

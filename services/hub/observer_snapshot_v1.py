@@ -323,6 +323,80 @@ def backup_headroom(path, now):
         return unknown
 
 
+OA_HEALTH_PATH = Path('/var/lib/lighthouse-oa-health/shanghai.json')
+
+
+def _oa_document(path):
+    # Only a protected local handoff is supported. No capability to choose a
+    # location through MCP, to read a journal, or to query the Shanghai host.
+    try:
+        initial = path.lstat()
+    except FileNotFoundError:
+        return None
+    if os.name != 'posix' or not path.is_absolute():
+        raise ValueError()
+    for directory in path.parents:
+        d = directory.lstat()
+        if not stat.S_ISDIR(d.st_mode) or d.st_uid != 0 or d.st_mode & 0o022:
+            raise ValueError()
+    if (not stat.S_ISREG(initial.st_mode) or initial.st_uid != 0 or initial.st_nlink != 1
+            or stat.S_IMODE(initial.st_mode) not in (0o400, 0o440, 0o600, 0o640)
+            or not 0 < initial.st_size <= 16384):
+        raise ValueError()
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), 'rb') as src:
+        before = os.fstat(src.fileno())
+        if not os.path.samestat(initial, before) or initial.st_ctime_ns != before.st_ctime_ns:
+            raise ValueError()
+        raw = src.read(16385)
+        after = os.fstat(src.fileno())
+    if (len(raw) != initial.st_size or before.st_ctime_ns != after.st_ctime_ns or
+            not os.path.samestat(after, path.lstat())):
+        raise ValueError()
+
+    def unique(items):
+        result = dict(items)
+        if len(result) != len(items):
+            raise ValueError()
+        return result
+
+    return json.loads(raw, object_pairs_hook=unique)
+
+
+def oa_health(now):
+    """Optional summary, separate from the local database and worker health."""
+    try:
+        doc = _oa_document(OA_HEALTH_PATH)
+        if doc is None:
+            return None
+        at = doc['as_of']
+        if (doc['version'] != 'oa-health-v1' or doc['read_only'] is not True
+                or doc.get('code') not in (None, 'OA_JOURNAL_UNAVAILABLE')
+                or type(at) is not int or not 0 < at <= now):
+            raise ValueError()
+        if now - at > 900:
+            return {'availability':'stale','as_of':at}
+        checks = {}
+        for name, period in (('subtitle', 14400), ('cleanup', 43200)):
+            item = doc['checks'][name]
+            if (type(item['period_seconds']) is not int or item['period_seconds'] != period or item['state'] not in (
+                    'sleeping','due','failed','repeated_failure','overdue','inactive',
+                    'no_sample','no_evidence','sample_stale','unverified')
+                    or type(item['failed_slots']) is not int or not 0 <= item['failed_slots'] <= 2048):
+                raise ValueError()
+            lane = {'state':item['state'], 'failed_slots':item['failed_slots']}
+            if name == 'subtitle' and doc.get('code') == 'OA_JOURNAL_UNAVAILABLE':
+                lane['state'] = 'unverified'
+            for field in ('sampled_at','last_observed_at','last_failure_at'):
+                timestamp = item[field]
+                if timestamp is not None and (type(timestamp) is not int or not 0 < timestamp <= at):
+                    raise ValueError()
+                lane[field] = timestamp
+            checks[name] = lane
+        return {'availability':'current', 'as_of':at, 'checks':checks}
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError, RuntimeError):
+        return {'availability':'unavailable'}
+
+
 def backup_status(path, now):
     value = {'configured': None, 'status': 'unknown', 'last_verified_at': None,
              'last_verified_age_seconds': None, 'last_error_at': None, 'error_code': None, 'reason': 'not_integrated'}
@@ -909,7 +983,9 @@ def collect_snapshot(root, database, *, now=None, backup=None, active_tweet_poli
         usage = {name:[dict(r) for r in db.execute('SELECT provider,COUNT(*) calls,SUM(units) quota_units,SUM(cost_usd) reserved_upper_bound_usd FROM api_calls WHERE started_at>=? GROUP BY provider LIMIT 30', (start.timestamp(),))] if 'api_calls' in tables else [] for name,start in (('daily',day),('monthly',month))}
         for rows in usage.values():
             for row in rows: row['provider'] = token(row['provider'], 50)
+    shanghai = oa_health(now)
     return {'version': VERSION, 'generated_at': now, 'read_only': True, 'provider_requests': 0,
+            **({'oa_health':shanghai} if shanghai is not None else {}),
             'health': {'database':'ok','status':'degraded' if stale or (rss and
                 (rss['status'] not in ('paused','fresh') or not rss['counts_available'] or rss['held_count'])) else 'ready','stale_services':stale},
             'system': system_usage(root), 'containers': containers,

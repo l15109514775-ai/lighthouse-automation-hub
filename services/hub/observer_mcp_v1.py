@@ -315,6 +315,80 @@ class RssObservation(PublicModel):
     items: Annotated[list[RssCandidate], Field(max_length=32)]
 
 
+class OASignal(PublicModel):
+    state: Literal['sleeping','due','failed','repeated_failure','overdue','inactive',
+                   'no_sample','no_evidence','sample_stale','unverified']
+    sampled_at: Count | None
+    last_observed_at: Count | None
+    last_failure_at: Count | None
+    failed_slots: Annotated[int, Field(ge=0, le=2048)]
+
+
+class OAChecks(PublicModel):
+    subtitle: OASignal
+    cleanup: OASignal
+
+
+class OASource(PublicModel):
+    availability: Literal['current','stale','unavailable']
+    as_of: Count | None = None
+    checks: OAChecks | None = None
+
+
+def _oa_check(item, now, at, name):
+    """Never carry a precomputed live-incident flag across the handoff."""
+    period, offset = (14400, 10) if name == 'subtitle' else (43200, 60)
+    sampled = item['sampled_at']
+    good, bad = item['last_observed_at'] or 0, item['last_failure_at'] or 0
+    latest = max(good, bad)
+    if not sampled:
+        return {'state':'no_sample','current_failure':False}
+    if latest > sampled or sampled > at:
+        return {'state':'unverified','current_failure':False}
+    shift = 8*3600 - offset
+    due = ((latest + shift)//period + 1)*period - shift if latest else None
+    state = item['state']
+    age = max(0, int(now - sampled))
+    if now - sampled > 900:
+        state = 'sample_stale'
+    elif state == 'inactive' and name == 'subtitle':
+        pass  # Explicit, recent service status. No inference from silence.
+    elif state in ('no_sample','no_evidence','sample_stale','unverified'):
+        pass
+    elif not due or now > due + 900:
+        # Late collection can also mean a long fetch. It cannot justify retry.
+        state = ('overdue' if name == 'subtitle' and state == 'overdue'
+                 and due and sampled > due + 900 else 'unverified')
+    elif state in ('failed','repeated_failure') and bad >= good and item['failed_slots']:
+        state = 'failed' if item['failed_slots'] == 1 else 'repeated_failure'
+    elif state in ('sleeping','due') and good > bad and not item['failed_slots']:
+        state = 'sleeping' if now < due else 'due'
+    else:
+        state = 'unverified'
+    return {**item, 'state':state,'sample_age_seconds':age,'period_seconds':period,
+            'next_expected_at':due, 'current_failure':state in ('failed','repeated_failure','inactive')}
+
+
+def oa_view(source, now, generated_at):
+    empty = {'status':'unknown','scope':'shanghai_poller_and_retention'}
+    if source is None:
+        return {**empty,'availability':'not_integrated'}
+    at = source['as_of']
+    if not at or at > generated_at or at > now + 5:
+        return {**empty,'availability':'unavailable'}
+    base = {**empty,'as_of':at,'age_seconds':max(0,int(now-at))}
+    if source['availability'] == 'stale' or now - at > 900:
+        return {**base,'availability':'stale'}
+    if source['availability'] != 'current' or not source['checks']:
+        return {**base,'availability':'unavailable'}
+    checks = {name:_oa_check(item, now, at, name) for name,item in source['checks'].items()}
+    if any(item['current_failure'] for item in checks.values()):
+        base['status'] = 'attention'
+    elif all(item['state'] in ('sleeping','due') for item in checks.values()):
+        base['status'] = 'ok'
+    return {**base,'availability':'current','checks':checks}
+
+
 class Snapshot(PublicModel):
     version: Literal['lighthouse-observer-snapshot-v1']
     generated_at: Nonnegative
@@ -330,11 +404,23 @@ class Snapshot(PublicModel):
     waiting: Annotated[list[Job], Field(max_length=250)] = Field(default_factory=list)
     daily_report: DailyReport
     backup: Backup
+    oa_health: OASource | None = None
     youtube_acquisition: Acquisition | None = None
     youtube_rss: RssObservation | None = None
     diagnostics_version: Literal[1] | None = None
     unreadable_evidence_tables: Annotated[list[Literal['replay_fifo_capacity_v4','replay_fifo_resource_holds_v4',
         'youtube_readiness_waits_v4','youtube_acquisition_access']], Field(max_length=4)] = Field(default_factory=list)
+
+    @field_validator('oa_health', mode='before')
+    @classmethod
+    def optional_oa(cls, value):
+        if value is None:
+            return None
+        try:
+            return OASource.model_validate(value)
+        except ValidationError:
+            # Don't let a malformed optional projection mask unrelated jobs.
+            return OASource(availability='unavailable')
 
 
 def unique_object(pairs):
@@ -378,6 +464,7 @@ class SnapshotReader:
             if age > MAX_AGE_SECONDS:
                 return {**base, 'availability': 'stale', 'reason': 'SNAPSHOT_STALE'}, None
             result = snapshot.model_dump()
+            result['oa_health'] = oa_view(result['oa_health'], now, observed)
             for job in result['jobs'] + result['failures']:
                 progress = job['progress']; at = progress['observed_at']
                 usable = (job['job_type'] == 'youtube_replay_download_v4' and job['state'] == 'processing'
@@ -640,6 +727,26 @@ def current_incidents(body):
     for pipeline in body['pipelines']:
         if pipeline['paused']:
             add('pipeline','queue_paused','PIPELINE_PAUSED','manual_resume','warning',pipeline=pipeline['name'])
+    oa = body.get('oa_health') or {}
+    if oa and 'scope' not in oa:
+        # Direct consumers of Snapshot.model_dump() have not passed through
+        # SnapshotReader's query-time projection yet.
+        oa = oa_view(oa, body['generated_at'], body['generated_at'])
+    if oa.get('availability') == 'current':
+        for channel, signal in (oa.get('checks') or {}).items():
+            if not signal.get('current_failure') and signal.get('state') != 'overdue':
+                continue
+            if signal['state'] == 'overdue':
+                code,summary = 'OA_POLL_OVERDUE','上海字幕轮询信号逾期，可能仍在处理长任务。'
+            elif signal['state'] == 'inactive':
+                code,summary = 'OA_POLL_INACTIVE','上海字幕轮询服务未处于活动状态。'
+            elif channel == 'cleanup':
+                code,summary = 'OA_RETENTION_FAILED','上海字幕清理报告失败，未核实具体对象或删除结果。'
+            else:
+                code,summary = 'OA_SUBTITLE_FAILED','上海字幕轮询或领取后的处理报告失败。'
+            add('oa_health','observation',code,'observe','warning',
+                channel=channel, dedup_key='oa_health:'+channel, evidence=signal)
+            issues[-1].update(summary=summary, next_action='核对更新后的本机日志和在途任务。不要据此重跑或清理。')
     backup=body['backup']
     forecast=backup.get('headroom') or {}
     level=forecast.get('status')
@@ -688,6 +795,8 @@ def create_server(snapshot_path=None):
     reader = SnapshotReader(snapshot_path if snapshot_path is not None else os.getenv('HUB_OBSERVER_SNAPSHOT', '/snapshot/status.json'))
     server = FastMCP('Lighthouse Status', log_level='WARNING', instructions=(
         'Read-only server snapshots, not live platform queries. Report availability and snapshot age. '
+        'Report Shanghai oa_health separately. Missing or stale OA samples are not evidence of recovery. '
+        'A polling cycle cannot prove delivery, cleanup of an object or publication. '
         'Read incidents across RSS candidates, replay FIFO, jobs, acquisition, backup and infrastructure even when failures is empty. '
         'For RSS report last_success_at, held_count and next_check_at separately from the last scheduler tick. '
         'A disk recheck is local. A platform refusal alone does not establish a human challenge. '
@@ -715,7 +824,7 @@ def create_server(snapshot_path=None):
             attention = ((plan.get('attention') if plan and plan.get('normal_wait') else None) or
                          (replay.get('attention') if normal_wait else None))
             replays.append({**replay, 'normal_wait': normal_wait, 'attention': attention})
-        return {**meta, **{key: body[key] for key in ('health', 'system', 'containers', 'pipelines', 'backup','youtube_acquisition','youtube_rss')},
+        return {**meta, **{key: body[key] for key in ('health', 'system', 'containers', 'pipelines', 'backup','youtube_acquisition','youtube_rss','oa_health')},
                 'replays': replays, 'waiting': body.get('waiting', []), **incident_view(body,100)}
 
     @server.tool(annotations=read)
@@ -754,7 +863,8 @@ def create_server(snapshot_path=None):
         items = [job for job in body['failures'] if job['is_current'] and not job['is_historical'] and
                  not job.get('normal_wait') and
                  job['state'] in ('failed', 'awaiting_review', 'publish_unknown', 'auth_expired', 'upload_pending')]
-        return {**meta, 'failures': items[:limit], 'matching_in_snapshot': len(items), **incident_view(body,limit)}
+        return {**meta, 'failures': items[:limit], 'matching_in_snapshot': len(items),
+                'oa_health':body['oa_health'], **incident_view(body,limit)}
 
     @server.tool(annotations=read)
     def get_daily_report() -> dict:
