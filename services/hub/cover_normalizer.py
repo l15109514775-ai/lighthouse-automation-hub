@@ -16,6 +16,7 @@ import stat
 import subprocess
 import uuid
 
+from .cover_normalizer_v4 import jpeg_dimensions
 from .errors import HubError
 from .locks import resource_guard
 
@@ -36,38 +37,6 @@ def _fail(code):
 
 def _sha(data):
     return hashlib.sha256(data).hexdigest()
-
-
-def jpeg_dimensions(data):
-    if len(data) < 4 or data[:2] != b'\xff\xd8':
-        return None
-    offset = 2
-    sof = {192, 193, 194, 195, 197, 198, 199, 201, 202, 203, 205, 206, 207}
-    while offset < len(data):
-        if data[offset] != 255:
-            return None
-        offset += 1
-        while offset < len(data) and data[offset] == 255:
-            offset += 1
-        if offset >= len(data):
-            return None
-        marker = data[offset]; offset += 1
-        if marker in (217, 218):
-            return None
-        if marker == 1 or 208 <= marker <= 215:
-            continue
-        if offset + 2 > len(data):
-            return None
-        size = int.from_bytes(data[offset:offset+2], 'big')
-        if size < 2 or offset + size > len(data):
-            return None
-        if marker in sof:
-            if size < 8:
-                return None
-            return (int.from_bytes(data[offset+5:offset+7], 'big'),
-                    int.from_bytes(data[offset+3:offset+5], 'big'))
-        offset += size
-    return None
 
 
 def _safe(path, base):

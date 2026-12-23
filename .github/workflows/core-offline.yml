@@ -1,0 +1,93 @@
+name: Lighthouse core offline checks
+
+on:
+  push:
+    paths:
+      - '.github/workflows/core-offline.yml'
+      - 'services/**'
+      - 'adapters/**'
+      - 'scheduler/**'
+      - 'scripts/**'
+      - 'config/**'
+      - 'tests/**'
+      - 'Dockerfile*'
+      - 'compose*.y*ml'
+      - 'requirements.lock'
+      - 'pyproject.toml'
+      - '.gitmodules'
+      - 'compositor'
+      - 'vendor/subtitle-cloud-worker'
+  pull_request:
+    paths:
+      - '.github/workflows/core-offline.yml'
+      - 'services/**'
+      - 'adapters/**'
+      - 'scheduler/**'
+      - 'scripts/**'
+      - 'config/**'
+      - 'tests/**'
+      - 'Dockerfile*'
+      - 'compose*.y*ml'
+      - 'requirements.lock'
+      - 'pyproject.toml'
+      - '.gitmodules'
+      - 'compositor'
+      - 'vendor/subtitle-cloud-worker'
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+
+      - name: Prepare only pinned public dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          # No recursive checkout or mutable submodule branch. Verify gitlinks from the public checkout.
+          python -I -S - <<'PY'
+          from pathlib import Path
+          import json,re,subprocess
+          lock=json.loads(Path('config/upstream-lock.json').read_bytes())
+          for name in ('compositor','vendor/subtitle-cloud-worker'):
+              pin=lock[name]['commit']
+              tree=subprocess.check_output(['git','ls-tree','HEAD','--',name],text=True).strip()
+              if not re.fullmatch('[0-9a-f]{40}',pin) or tree != f'160000 commit {pin}\t{name}':
+                  raise SystemExit('SUBMODULE_LOCK_MISMATCH')
+          for line in Path('requirements.lock').read_text().splitlines():
+              if line and not line.startswith('#') and not re.fullmatch(r'[A-Za-z0-9_.-]+==[A-Za-z0-9_.+-]+(?:; sys_platform == "win32")?',line):
+                  raise SystemExit('UNPINNED_DEPENDENCY')
+          PY
+          python -I -m venv "$RUNNER_TEMP/core-venv"
+          "$RUNNER_TEMP/core-venv/bin/python" -I -m pip --isolated install --disable-pip-version-check --no-deps --only-binary=:all: -r requirements.lock
+
+      - name: Run unprivileged contracts in a separate network namespace
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Keep temporary UNIX socket names inside sockaddr_un.sun_path.
+          root="$(mktemp -d /tmp/core.XXXXXXXX)"
+          mkdir "$root/home" "$root/tmp"
+          # No runner token, provider keys, signed URLs, Docker groups or
+          # inherited PATH. Abort if namespace setup or privilege drop fails.
+          sudo -- /usr/bin/unshare --net -- /usr/bin/setpriv \
+            --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+            --no-new-privs --bounding-set=-all \
+            /usr/bin/env -i PATH="$RUNNER_TEMP/core-venv/bin:$(dirname "$(command -v node)"):/usr/bin:/bin" \
+            HOME="$root/home" TMPDIR="$root/tmp" LANG=C.UTF-8 \
+            CI_PARENT_NETNS="$(stat -Lc %i /proc/self/ns/net)" \
+            PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
+            "$RUNNER_TEMP/core-venv/bin/python" -I -B scripts/ci/core_offline.py
