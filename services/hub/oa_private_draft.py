@@ -20,6 +20,109 @@ STATE = ROOT / 'data/oa-drafts'
 HOST = os.environ['OA_GATEWAY_HOST']
 UID = os.environ['OA_TARGET_UID']
 CHUNK = 4194304
+QUEUE_POLL_SECONDS = 4 * 60 * 60
+LANES = {
+    'draft': ({}, 'processing', 'needs_check', ('saved','needs_check')),
+    'dynamic': ({'dynamic': True}, 'processing', 'unknown', ('published','unknown','blocked')),
+    'review': ({'review': True}, 'publishing', 'unknown', ('submitted','unknown','blocked')),
+}
+
+
+def sync_dir(path):
+    if os.name == 'posix':
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def durable(path, data):
+    """Persist a complete marker before the next external action."""
+    import tempfile
+    if path.parent.resolve()!=path.parent or path.is_symlink() or path.exists():
+        raise HubError('OA_CLAIM_PATH_CONFLICT', review=True)
+    temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with temp:
+            temp.write(data.encode('utf8'))
+            temp.flush()
+            os.fsync(temp.fileno())
+        os.link(temp.name, path)
+        sync_dir(path.parent)
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
+
+
+def journal(lane):
+    if lane not in LANES or STATE.resolve()!=STATE:
+        raise HubError('OA_CLAIM_PATH_CONFLICT', review=True)
+    return STATE/('claim-'+lane+'.json')
+
+
+def finish_intent(lane,attempt):
+    path=journal(lane)
+    if path.is_symlink() or path.read_text('utf8')!=attempt:
+        raise HubError('OA_CLAIM_INTENT_MISMATCH', review=True)
+    path.unlink()
+    sync_dir(STATE)
+
+
+def claim(lane):
+    options=LANES[lane][0]
+    attempt=str(uuid.uuid4())
+    durable(journal(lane),attempt)
+    value=rpc('claim',attempt,**options)
+    if value=={} or (lane=='review' and value is None):
+        finish_intent(lane,attempt)
+        return attempt,None
+    if not isinstance(value,dict) or str(uuid.UUID(value['id']))!=value['id']:
+        raise HubError('OA_CLAIM_RESULT_INVALID', review=True)
+    return attempt,value
+
+
+def reconcile_claim(lane):
+    """A response may have been lost. Never repeat a claim to discover its result."""
+    path=journal(lane)
+    if path.is_symlink():
+        raise HubError('OA_CLAIM_PATH_CONFLICT', review=True)
+    if not path.exists():
+        return False
+    attempt=path.read_text('utf8')
+    if str(uuid.UUID(attempt))!=attempt:
+        raise HubError('OA_CLAIM_INTENT_MISMATCH', review=True)
+    options,active,unconfirmed,terminal=LANES[lane]
+    receipt=rpc('lookup_attempt',attempt,**options)
+    if (not isinstance(receipt,dict) or receipt.get('attempt')!=attempt or
+            receipt.get('state') not in (*terminal,active) or
+            str(uuid.UUID(receipt['id']))!=receipt['id']):
+        raise HubError('OA_CLAIM_LOOKUP_UNRESOLVED', review=True)
+    ident=receipt['id']
+    folder=(STATE/'dynamic' if lane=='dynamic' else STATE)/ident
+    marker=folder/{'dynamic':'pending','draft':'pending.json','review':'publication-pending.json'}[lane]
+    if folder.resolve()!=folder or marker.is_symlink():
+        raise HubError('OA_CLAIM_PATH_CONFLICT', review=True)
+    if marker.exists():
+        # A crash after writing pending but before retiring the claim intent.
+        # Let the ordinary durable receipt path handle this on the next pass.
+        raw=marker.read_text('utf8')
+        if (lane=='draft' and json.loads(raw)!={'id':ident,'attempt':attempt}) or (lane!='draft' and raw!=attempt):
+            raise HubError('OA_CLAIM_INTENT_MISMATCH', review=True)
+        if receipt['state']!=active:
+            raise HubError('OA_CLAIM_RECEIPT_CONFLICT', review=True)
+        finish_intent(lane,attempt)
+        return False
+    if receipt['state']==active:
+        # No browser action is possible before the pending marker is durable
+        # and finish_intent has completed. Never manufacture a positive result.
+        sentinels={'draft':('saved.json','reported.json'),'dynamic':('intent','url','reported'),
+                   'review':('submit-intent','submitted.json','publication-reported.json')}
+        if any((folder/name).exists() or (folder/name).is_symlink() for name in sentinels[lane]):
+            raise HubError('OA_CLAIM_RECEIPT_CONFLICT', review=True)
+        rpc(unconfirmed,attempt,ident,**options)
+    finish_intent(lane,attempt)
+    return True
+
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -83,6 +186,8 @@ def receive(job, folder):
 
 
 def dynamic_cycle():
+    if reconcile_claim('dynamic'):
+        return
     storage = STATE/'dynamic'
     storage.mkdir(exist_ok=True, mode=0o700)
     def settle(folder):
@@ -96,13 +201,13 @@ def dynamic_cycle():
             picture.unlink()
     for marker in storage.glob('*/pending'):
         settle(marker.parent)
-    attempt = str(uuid.uuid4())
-    job = rpc('claim', attempt, dynamic=True)
+    attempt,job = claim('dynamic')
     if not job:
         return
     folder = storage/str(uuid.UUID(job['id']))
     folder.mkdir(mode=0o700)
-    (folder/'pending').write_text(attempt)
+    durable(folder/'pending',attempt)
+    finish_intent('dynamic',attempt)
     try:
         hashes = []
         for index, encoded in enumerate(job['images']):
@@ -118,19 +223,21 @@ def dynamic_cycle():
 
 
 def reviewed_cycle():
-    attempt = str(uuid.uuid4())
+    if reconcile_claim('review'):
+        return
     # Settle durable receipts before classifying a lost reservation as unknown.
     for marker in STATE.glob('*/publication-pending.json'):
         folder = marker.parent
         status = publication_status(folder)
         rpc(status, marker.read_text(), str(uuid.UUID(folder.name)), review=True)
         marker.rename(folder/'publication-reported.json')
-    rpc('recover', attempt, review=True)
-    job = rpc('claim', attempt, review=True)
+    rpc('recover', str(uuid.uuid4()), review=True)
+    attempt,job = claim('review')
     if job:
         folder = STATE / str(uuid.UUID(job['id']))
         marker = folder/'publication-pending.json'
-        marker.write_text(attempt)
+        durable(marker,attempt)
+        finish_intent("review",attempt)
         try:
             browser(folder, 'publish', job['revision'])
         finally:
@@ -166,6 +273,8 @@ def browser(folder, mode, *args):
 
 
 def cycle():
+    if reconcile_claim("draft"):
+        return
     # Before polling, settle local outcomes from any previous process exit.
     for marker in STATE.glob('*/pending.json'):
         record=json.loads(marker.read_text())
@@ -187,8 +296,7 @@ def cycle():
             raise ValueError("unsafe_media_path")
         if media.is_file():
             media.unlink()
-    attempt=str(uuid.uuid4())
-    job=rpc('claim',attempt)
+    attempt,job=claim('draft')
     if not job:
         return
     job_id=str(uuid.UUID(job['id']))
@@ -196,7 +304,8 @@ def cycle():
     folder.mkdir(mode=0o700)
     (folder/'preview-request').touch()
     marker=folder/'pending.json'
-    marker.write_text(json.dumps({'id':job_id,'attempt':attempt}))
+    durable(marker,json.dumps({'id':job_id,'attempt':attempt}))
+    finish_intent('draft',attempt)
     try:
         if job.get('cover'):
             cover = base64.b64decode(''.join(job['cover'].split()), validate=True)
@@ -216,17 +325,36 @@ def cycle():
         (folder/(job_id+'.mp4')).unlink()
 
 
+def run_cycles():
+    # A failed channel may not skip other independently authorized work.
+    for lane,consume in (('dynamic',dynamic_cycle),('draft',cycle),('review',reviewed_cycle)):
+        try:
+            consume()
+        except HubError as exc:
+            print('oa',lane,exc.code,flush=True)
+        except Exception as exc:
+            print('oa',lane,type(exc).__name__,flush=True)
+
+
+def run():
+    # Align to the existing UTC+8 four-hour slots without extra idle RPCs.
+    while True:
+        next_poll = (int(time.time()) // QUEUE_POLL_SECONDS + 1) * QUEUE_POLL_SECONDS
+        while time.time() < next_poll:
+            time.sleep(max(0, next_poll-time.time()))
+        while True:
+            try:
+                with resource_guard(ROOT/'data/locks/video',ROOT/'data/locks/bilibili-video-profile'):
+                    run_cycles()
+            except HubError as exc:
+                if exc.code=='HEAVY_RESOURCE_BUSY':
+                    time.sleep(60)
+                    continue
+                print('oa lock',exc.code,flush=True)
+            break
+
+
 if __name__=='__main__':
     os.umask(0o077)
     STATE.mkdir(mode=0o700,exist_ok=True)
-    while True:
-        try:
-            with resource_guard(ROOT/'data/locks/video',ROOT/'data/locks/bilibili-video-profile'):
-                dynamic_cycle()
-                cycle()
-                reviewed_cycle()
-        except HubError as exc:
-            if exc.code!='HEAVY_RESOURCE_BUSY': print('worker',exc.code,flush=True)
-        except Exception as exc:
-            print('worker',type(exc).__name__,flush=True)
-        time.sleep(120)
+    run()

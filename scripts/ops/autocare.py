@@ -25,6 +25,9 @@ LINK=Path('/var/lib/lighthouse-ops-link')
 CONFIG=Path('/etc/lighthouse-maintenance')
 BIN=Path('/usr/local/lib/lighthouse-maintenance')
 OBSERVER=Path('/var/lib/lighthouse-observer-v1/snapshot/status.json')
+# Set this from the existing owner-approved host policy, never from a job.
+# Unconfigured installations conservatively keep translated alerts open.
+EXPECTED_ACCOUNT = os.environ.get('HUB_CONFIRMED_TWEET_ACCOUNT', '')
 ROLES={
  'acquisition':('lighthouse-hub-replay-acquisition-worker-1','worker:replay-acquisition-producer'),
  'publication':('lighthouse-publication-replay-publication-worker-1','worker:video-producer-v5'),
@@ -137,6 +140,197 @@ def image_guard(role,policy):
     return d
 
 
+# Only add positive evidence for the supervisor's normal two-sample check.
+# This path never enqueues jobs, mutates the hub DB or expands maintenance actions.
+def _observer_module():
+    import importlib.util
+    path=Path('/opt/lighthouse-observer-v1/observer_snapshot_v1.py')
+    need(path.resolve()==path and path.is_file(),'OBSERVER_PATH')
+    for item in (path,*path.parents):
+        st=item.stat()
+        need(st.st_uid==0 and not st.st_mode & 0o022,'OBSERVER_OWNER')
+    spec=importlib.util.spec_from_file_location('lighthouse_trusted_observer',path)
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _tweet_versions(policy):
+    # Read the running worker's four fixed pins. No Health field is required.
+    output=command(['docker','inspect','--format',
+        '{{.Image}} {{.State.Status}} {{.State.Pid}} {{index .Config.Labels "com.docker.compose.config-hash"}}',
+        ROLES['tweet'][0]])
+    image,status,pid,label=output.split()
+    expected=policy['roles']['tweet']
+    need(status=='running' and image==expected['image'] and label==expected['config']
+         and re.fullmatch('[1-9][0-9]*',pid),'DEPLOYMENT_CHANGED')
+    base=Path('/proc')/pid/'root/opt/lighthouse-hub'
+    names=('services/hub/x_cost_ledger.py','services/hub/budget.py','adapters/http.py',
+           'scheduler/migrations/017_x_utc_cost_ledger.sql')
+    hashes={}
+    for name in names:
+        path=base/name
+        need(not path.is_symlink() and path.is_file() and 0<path.stat().st_size<=1048576,'X_SOURCE_UNAVAILABLE')
+        hashes[name]=hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashes
+
+
+def _translated(conn,job,observer):
+    if (job['stage']!='model_quality_rejected' or job['error_code']!='MACHINE_TRANSLATION_CHECK_FAILED'
+            or not observer.published_translation_successor(conn,job,{'publications'})):
+        return False
+    # Narrower than the view: require a direct replacement in the same
+    # generation. Edited posts need a separate reconciliation policy.
+    parent=observer.TRANSLATION_SOURCE.fullmatch(job['source_id']).group('parent')
+    aliases=conn.execute("""SELECT j.source_id,j.external_publish_id,substr(j.result,1,2097153),
+            p.account_id,p.external_id,p.external_url,p.state,p.source_id,p.job_id,j.policy_version
+        FROM jobs j JOIN publications p ON p.platform='bilibili' AND p.source_platform='x'
+             AND (p.job_id=j.job_id OR p.source_id=j.source_id)
+        WHERE j.job_id=? AND j.job_type='tweet_process' AND j.source_platform='x' AND j.queue='tweet'
+             AND j.stage='machine_publication_visible' AND j.state='completed' AND j.error_code IS NULL
+        LIMIT 2""",(parent,)).fetchall()
+    if len(aliases)!=1:
+        return False
+    source,external,result,account,ident,url,state,pid,jid,policy=aliases[0]
+    if (len(result)>2097152 or state!='completed' or pid!=source or jid!=parent or
+            not EXPECTED_ACCOUNT or account!=EXPECTED_ACCOUNT or ident!=external or
+            policy.split(':',1)[0]!=job['policy_version'] or
+            not re.fullmatch('[0-9]{5,25}',ident or '')):
+        return False
+    doc=json.loads(result)
+    receipt=doc['publication']
+    web=doc['machine_web']
+    return (receipt['state']==web['state']=='completed' and
+            receipt['external_id']==web['external_publish_id']==ident and
+            receipt['url']==web['external_url']==url)
+
+
+def _timeline(conn,job,handle,generation,hashes):
+    if (job['state']!='completed' or job['stage']!='done' or job['error_code'] is not None
+            or len(job['result'])>2097152):
+        return None
+    result=json.loads(job['result'])
+    progress=result['x_official_capture_progress_v1']
+    if (result['source_mode']!='x-v2-official' or result['browser_fallback'] is not False or
+            progress['job_policy']!=generation or set(progress['handles'])!={handle} or
+            progress['handles'][handle]['complete'] is not True or
+            progress['handles'][handle].get('continuation_token')):
+        return None
+    source,=[v for v in result['sources'] if v['state']!='owner_paused']
+    if (source['handle']!=handle or source['state']!='observed' or source['catchup_complete'] is not True
+            or source['source_authority']!='x-v2-official' or source.get('capture_reused') is not False
+            or source['parse_blocked_count']!=0 or source.get('rejected_posts')):
+        return None
+    # Require an actual successful, calibrated official timeline read.
+    receipts=conn.execute("""SELECT a.state,r.method,r.host,r.path,r.params,r.transport_mode,
+                o.state,o.version,e.record,r.raw_sha256,o.raw_sha256
+           FROM api_calls a LEFT JOIN source_http_receipts r
+                ON r.call_id=a.call_id AND r.discovery_job_id=a.job_id
+           LEFT JOIN x_cost_observations o ON o.call_id=a.call_id
+           LEFT JOIN x_cost_events e ON e.call_id=a.call_id AND e.kind='full_gross_reservation'
+           WHERE a.job_id=? AND a.provider='x' AND a.started_at>=?
+           LIMIT 33""",(job['job_id'],job['created_at'])).fetchall()
+    if not 1<=len(receipts)<=32:
+        return None
+    reads=[]
+    for status,method,host,path,params,transport,verified,version,event,raw,observed in receipts:
+        if (status!='done' or method!='GET' or host!='api.x.com' or transport!='default_tls'
+                or verified!='verified' or version!='x-utc-resource-estimate-v1' or not raw or raw!=observed
+                or json.loads(event)['source_files']!=hashes):
+            return None
+        if re.fullmatch('/2/users/[0-9]{1,30}/tweets',path):
+            values=json.loads(params)
+            if not values.get('pagination_token'):
+                reads.append((path,values))
+    if len(reads)!=1:
+        return None
+    path,values=reads[0]
+    if not re.fullmatch('[0-9]{1,30}',values.get('since_id','')):
+        return None
+    return path,values
+
+
+def _calibration_recovered(conn,job,now,policy):
+    if (job['source_platform']!='scheduler' or job['error_code']!='X_COST_CALIBRATION_REQUIRED'
+            or job['stage']!='x_official_observation' or len(job['result'])>2097152
+            or not conn.execute("SELECT 1 FROM pipelines WHERE name='tweet' AND paused=0").fetchone()
+            or conn.execute("SELECT 1 FROM api_calls WHERE job_id=? AND provider='x' LIMIT 1",
+                            (job['job_id'],)).fetchone()):
+        return False
+    blocked=json.loads(job['result'])
+    if blocked['source_mode']!='x-v2-official' or blocked['browser_fallback'] is not False:
+        return False
+    failed,=[v for v in blocked['sources'] if v['state']!='owner_paused']
+    if failed['state']!='blocked' or failed['error_code']!=job['error_code']:
+        return False
+    handle=failed['handle']
+    generation=blocked['x_official_capture_progress_v1']['job_policy']
+    control=conn.execute("""SELECT c.source_files FROM x_cost_control c
+        JOIN x_cost_calibrations b ON c.calibration_id=b.calibration_id AND c.version=b.version
+        WHERE c.id=1 AND c.version='x-utc-resource-estimate-v1'""").fetchone()
+    if not control:
+        return False
+    hashes=_tweet_versions(policy)
+    if json.loads(control[0])!=hashes:
+        return False
+    query="""SELECT job_id,state,stage,error_code,created_at,updated_at,
+             substr(result,1,2097153) result FROM jobs WHERE source_platform='scheduler'
+             AND job_type='x_discovery' AND queue='tweet' AND policy_version=? AND """
+    args=(job['policy_version'],job['created_at'])
+    previous=conn.execute(query+'created_at<? ORDER BY created_at DESC LIMIT 1',args).fetchone()
+    first=conn.execute(query+"created_at>? AND state='completed' ORDER BY created_at LIMIT 1",args).fetchone()
+    latest=conn.execute(query+'created_at>? ORDER BY created_at DESC LIMIT 2',args).fetchall()
+    if (not previous or not first or len(latest)!=2 or not 0<=now-latest[0]['updated_at']<=900
+            or latest[1]['updated_at']>=latest[0]['created_at'] or latest[0]['created_at']-latest[1]['created_at']>900):
+        return False
+    views=[_timeline(conn,row,handle,generation,hashes) for row in (previous,first,*latest)]
+    if not all(views) or len({v[0] for v in views})!=1:
+        return False
+    before,catchup,new,old=[v[1] for v in views]
+    cursor=conn.execute('SELECT value FROM source_cursors WHERE key=?',('x-api:'+handle,)).fetchone()
+    since=datetime.fromisoformat(catchup['start_time'].replace('Z','+00:00'))
+    return (cursor and re.fullmatch('[0-9]{1,30}',cursor[0]) and since.tzinfo is not None
+            and since.timestamp()<=previous['created_at']
+            and before['since_id']==catchup['since_id']
+            and int(cursor[0])>=int(new['since_id'])>=int(old['since_id'])>=int(catchup['since_id']))
+
+
+def _confirmed_jobs(conn, ledger, snapshot, policy, now):
+    healthy=snapshot.get('health') or {}
+    if (not isinstance(healthy,dict) or healthy.get('database')!='ok' or healthy.get('status')!='ready'
+            or healthy.get('stale_services')!=[] or snapshot.get('unreadable_evidence_tables',[])!=[]):
+        return set()
+    found=set()
+    observer=None
+    for key,ident in ledger.execute("""SELECT i.key,b.job_id FROM incidents i
+             JOIN job_binding b ON b.key=i.key WHERE i.closed IS NULL AND i.category='job'
+             AND i.state='escalated' AND i.action='notify_only' AND i.queue='tweet'
+             AND i.code='JOB_REVIEW_REQUIRED'"""):
+        try:
+            if key!=Signal('job','JOB_REVIEW_REQUIRED','tweet',ident).key:
+                continue
+            job=conn.execute("""SELECT job_id,job_type,source_platform,source_id,queue,
+                    policy_version,state,stage,error_code,created_at,substr(result,1,2097153) result
+                    FROM jobs WHERE job_id=? AND queue='tweet' AND state='failed'""",(ident,)).fetchone()
+            if not job:
+                continue
+            if job['job_type']=='machine_translation_node':
+                if observer is None:
+                    observer=_observer_module()
+                ok=_translated(conn,job,observer)
+            elif job['job_type']=='x_discovery':
+                ok=_calibration_recovered(conn,job,now,policy)
+            else:
+                continue
+            if ok:
+                found.add(key)
+        except (ValueError,KeyError,TypeError,AttributeError,IndexError,OverflowError,RecursionError,
+                sqlite3.Error,ImportError,SyntaxError,OSError,subprocess.SubprocessError):
+            # Evidence unavailable. Do not clear this incident or block other checks.
+            continue
+    return found
+
+
 class Host:
     def __init__(self):
         self.policy=live_policy()
@@ -164,6 +358,8 @@ class Host:
                                 WHERE closed IS NULL AND category='job'"""):
                         receipt=conn.execute("SELECT state FROM jobs WHERE job_id=?",(v[1],)).fetchone()
                         if receipt and receipt[0]=='completed':scope.add(v[0])
+                    if not data['unhealthy']['tweet']:
+                        scope.update(_confirmed_jobs(conn,ledger,snapshot,self.policy,now))
             return signals,scope
 
     def allowed(self,signal):
