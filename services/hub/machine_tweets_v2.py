@@ -204,12 +204,27 @@ class MachineTweetsV2(MachineTweets):
         if not require_fresh and not (parent['source_platform']=='acceptance' and
                 parent['job_type']=='machine_render_acceptance' and parent['state']=='upload_pending'):
             raise HubError('MACHINE_V2_FRESHNESS_EXCEPTION_FORBIDDEN')
+        policy = None
         def guard():
-            if require_fresh:self.fresh(parent)
+            nonlocal policy
+            if require_fresh:
+                policy = self.fresh(parent)
             with self.store.transaction() as db:self._parent_result(db,parent)
         def invoke(child,phase,translation=None):
             try:return model.invoke(child,phase,node['source'],translation)
             except HubError as exc:
+                # The shared HTTP adapter is pinned by the X cost ledger.
+                # Scope the existing 5xx classification to this model call only.
+                if (exc.code == 'API_SERVER_ERROR' and exc.retryable and not exc.review
+                        and require_fresh and policy):
+                    # fresh() already validated the source timestamp and policy.
+                    from .machine_tweets import active_backfill
+                    grant = active_backfill(self.settings, parent)
+                    posted = datetime.fromisoformat(parent['payload']['post']['created_at'].replace('Z', '+00:00'))
+                    exc.model_deadline = (grant['not_after'] if grant else
+                                          posted.timestamp() + policy['max_post_age_seconds'])
+                    exc.model_phase = phase
+                    raise
                 # Machine mode stops/alerts on technical errors rather than
                 # converting provider review flags into per-post human review.
                 raise HubError(exc.code,retryable=exc.retryable,retry_after=exc.retry_after) from None

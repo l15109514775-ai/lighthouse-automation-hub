@@ -19,6 +19,22 @@ RETRYABLE_UNEXPECTED = frozenset(('youtube_replay_plan_v4', 'youtube_replay_down
     'youtube_download_v2', 'youtube_download_v3', 'youtube_highest_prepare_v3'))
 
 
+def _model_retry(state, exc, attempt, limit, now):
+    """Spread the existing attempts across an outage, never extend authorization."""
+    if state != 'retry_scheduled':
+        return state, 0
+    available = exc.model_deadline - now
+    # Prefer leaving two minutes for QA, rendering and dispatch. On a short
+    # window, keep half for processing. The original freshness gates still run.
+    remaining = limit - attempt
+    slot = (available - min(120, available / 2)) / remaining
+    target = (60, 540, 3600)[min(2, attempt - 1)]
+    delay = max(exc.retry_after, 15, min(slot, target))
+    if delay >= available:
+        return 'failed', 0
+    return state, delay
+
+
 class Worker:
     def __init__(self, settings, store, handlers, *, resource_deferrals=None,readiness_deferrals=None):
         self.settings, self.store, self.handlers = settings, store, handlers
@@ -157,7 +173,14 @@ class Worker:
                         delay = max(exc.retry_after, min(3600, 15 * 2 ** (job['attempts'] - 1)) + random.random() * 5)
                         # Save the final existing attempt for a provider outage.
                         # Never extend a publish job or create an extra retry.
-                        if (state == 'retry_scheduled' and job['job_type'] == 'tweet_process'
+                        if (queue == 'tweet' and job['job_type'] == 'tweet_process'
+                                and exc.code == 'API_SERVER_ERROR' and hasattr(exc, 'model_deadline')):
+                            import logging
+                            state, delay = _model_retry(state, exc, job['attempts'], cfg['max_attempts'], time.time())
+                            logging.getLogger(__name__).warning(
+                                'tweet_model_outage job=%s phase=%s http=5xx attempt=%d state=%s delay_s=%.1f',
+                                job['job_id'], exc.model_phase, job['attempts'], state, delay)
+                        elif (state == 'retry_scheduled' and job['job_type'] == 'tweet_process'
                                 and exc.code == 'API_SERVER_ERROR' and job['attempts'] == cfg['max_attempts'] - 1):
                             delay = max(delay, 600)
                         self.store.finish(job, state, code=exc.code, delay=delay)
