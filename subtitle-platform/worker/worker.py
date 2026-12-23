@@ -244,9 +244,12 @@ def transcribe(audio, job, cfg):
     return [dict(row, id=i) for i, row in enumerate(rows, 1)]
 
 
+PHASE_MODELS = {'translate': ('gpt_model', ('gpt-6.1-sol', 'gpt-6.2-sol')),
+                'review': ('review_model', ('gpt-6-astra', 'gpt-6.2-astra'))}
+
+
 def phase_model(cfg, phase):
-    key, approved = {'translate': ('gpt_model', ('gpt-6.1-sol', 'gpt-6.2-sol')),
-                     'review': ('review_model', ('gpt-6-astra', 'gpt-6.2-astra'))}[phase]
+    key, approved = PHASE_MODELS[phase]
     # Preserve saved job configs from before reviews had their own model.
     if cfg.get('gpt_model') == 'gpt-6-luna' and 'review_model' not in cfg:
         return cfg['gpt_model']
@@ -257,13 +260,16 @@ def phase_model(cfg, phase):
 
 def relay(rows, folder, cfg, phase, secondary, *, reservation=None):
     output = folder / 'merged.json'
-    if output.exists():
-        return read(output)
     folder.mkdir(parents=True, exist_ok=True)
     marker = folder / 'request-state.json'
     response_file = folder / 'response.json'
+    if output.exists() and not response_file.exists():  # Legacy merged-only checkpoint.
+        return read(output)
+    state = read(marker) if marker.exists() else {}
+    if output.exists() and state.get('state') == 'completed':
+        return read(output)
     # Never repeat an ambiguous request automatically, even after process restart.
-    if marker.exists() and not response_file.exists() and read(marker).get('state') != 'not_sent':
+    if marker.exists() and not response_file.exists() and state.get('state') != 'not_sent':
         raise RuntimeError('Previous model request has no saved response; manual reconciliation required')
     base = urlsplit(cfg['gpt_base_url'])
     if base.scheme != 'https' or base.hostname not in ('text-provider.example.invalid','api.chr1.com','api.chr6.com') or base.path.rstrip('/') != '/v1' or base.query or base.fragment or base.username or base.password or base.port not in (None,443):
@@ -285,7 +291,8 @@ def relay(rows, folder, cfg, phase, secondary, *, reservation=None):
         evidence = [s for s in secondary if s['end'] >= window_start and s['start'] <= window_end]
         payload = {'model': model, 'store':False, 'stream':False, 'max_output_tokens':cfg['max_output_tokens'],
                    'instructions':prompt, 'input':[{'role':'user','content':[{'type':'input_text','text':json.dumps({'cues':[{'id':r['id'],'text':r['text'],**({'zh':r['zh']} if 'zh' in r else {})} for r in rows], 'secondary_text':[s['text'] for s in evidence]},ensure_ascii=False)}]}]}
-        save(marker, {'state':'request_in_progress_or_unknown','phase':phase,'model':model})
+        state = {'state':'request_in_progress_or_unknown','phase':phase,'model':model}
+        save(marker, state)
         try:
             if reservation is None:
                 reserve(folder.parents[1], cfg, 'text')
@@ -317,8 +324,14 @@ def relay(rows, folder, cfg, phase, secondary, *, reservation=None):
         raise RuntimeError('Model response incomplete; reconcile manually')
     text='\n'.join(p.get('text','') for o in data.get('output',[]) if o.get('type')=='message' for p in o.get('content',[]) if p.get('type')=='output_text')
     merged=merge(rows,json.loads(text))
+    # Old responses may predate the marker. Do not attribute them to today's
+    # configured model without evidence or treat a saved merge as a complete receipt.
+    reported_model = data.get('model')
+    recorded_model = state.get('model') or (
+        reported_model if reported_model in (*PHASE_MODELS[phase][1], 'gpt-6-luna') else 'unrecorded')
+    # A crash must never pair a previous merge with a fresh completion marker.
     save(output,merged)
-    save(marker,{'state':'completed','phase':phase,'model':read(marker).get('model', model),'usage':data.get('usage'),'actual_billing_verified':False})
+    save(marker,{'state':'completed','phase':phase,'model':recorded_model,'usage':data.get('usage'),'actual_billing_verified':False})
     return merged
 
 

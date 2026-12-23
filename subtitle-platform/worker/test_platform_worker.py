@@ -190,14 +190,19 @@ class PlatformTests(unittest.TestCase):
         self.assertGreaterEqual(check.call_count,4)
 
     def test_corrupt_oversized_truncated_or_length_mismatch_source_is_not_kept(self):
-        cases=[(self.data[:-1],{}),(self.data+b'x',{}),(b'X'*len(self.data),{}),
-               (self.data,{'Content-Length':'999'})]
-        for index,(data,headers) in enumerate(cases):
-            http=Mock();http.open.return_value=Response(data,headers=headers)
-            target=self.root/str(index)/'source.media'
-            with patch.object(platform,'opener',return_value=http),self.assertRaises(platform.InvalidInput):
-                platform.download(self.claim,target,time.time(),lambda:None)
-            self.assertFalse(target.exists());self.assertFalse(target.with_suffix('.pending').exists())
+        cases=[(self.data[:-1],{},'source_chunk_truncated',3),
+               (self.data+b'x',{},'source_stream_size_exceeded',1),
+               (b'X'*len(self.data),{},'source_complete_size_or_sha256_mismatch',1),
+               (self.data,{'Content-Length':'999'},'source_content_length_mismatch',1)]
+        for data,headers,reason,attempts in cases:
+            with self.subTest(reason=reason):
+                http=Mock();http.open.side_effect=lambda *args,**kwargs: Response(data,headers=headers)
+                target=self.root/reason/'source.media'
+                with patch.object(platform,'opener',return_value=http),patch.object(platform.time,'sleep'),self.assertRaises(platform.InvalidInput) as error:
+                    platform.download(self.claim,target,time.time(),lambda:None)
+                self.assertEqual(str(error.exception),reason);self.assertEqual(http.open.call_count,attempts)
+                self.assertFalse(target.exists());self.assertFalse(target.with_suffix('.pending').exists())
+                self.assertFalse((target.parent/'input-verified.json').exists())
 
     def test_expired_sources_and_source_redirect_stop_without_refresh(self):
         http=Mock()

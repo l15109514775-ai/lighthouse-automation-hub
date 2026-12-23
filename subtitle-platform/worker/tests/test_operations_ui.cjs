@@ -1,11 +1,18 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),crypto=require('node:crypto');
-const root=path.resolve(__dirname,'../../site'),tools=require(path.join(root,'cloud-job-tools.ops-20261022-2.js'));
+const {readSitePage}=require('./site-page.cjs');
+const page=readSitePage(),toolsEntry=page.script('tools'),tools=require(toolsEntry.file);
 const id='810f48af-ddaa-4305-a9b3-353c697ddfcc';
-test('incremental index preserves concurrently published QQ binding and group menu',()=>{
- const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
- assert(html.includes('qq-binding.bridge-20261022-1.js'));
- assert(html.includes('字幕助手'));assert(html.includes('QQ 账号绑定'));
+test('the active QQ bridge mounts the binding form and instructions in the members view',()=>{
+ assert(page.ids.includes('members-view'));
+ const panels=[],form={};
+ const elements={'#members-view':{prepend:panel=>panels.unshift(panel)},'#qq-bind-form':form,'#logout':{}};
+ const {file}=page.script('qqBinding');
+ vm.runInNewContext(fs.readFileSync(file,'utf8'),{document:{createElement:()=>({})},$:id=>elements[id],load(){},logout(){}},{filename:file});
+ assert.equal(panels.length,1);
+ const [panel]=panels;
+ assert.equal(panel.id,'qq-binding');assert.match(panel.innerHTML,/QQ 账号绑定/);assert.match(panel.innerHTML,/字幕助手/);
+ assert.match(panel.innerHTML,/<form\b[^>]*\bid="qq-bind-form"/);assert.equal(typeof form.onsubmit,'function');
 });
 test('queued is manual launch, not an automatic dispatch promise',()=>{
  const j=tools.job({state:'queued',progress:{text_requests:0,secondary_requests:0}});
@@ -65,10 +72,25 @@ test('report JSON is accepted only after byte-size and SHA256 verification',asyn
  await assert.rejects(()=>tools.jsonFile({...f,base64:'a'.repeat(666673)},crypto.webcrypto));
 });
 test('scripts parse, CSP stays strict, manual launch and same authorized file RPC remain',()=>{
- for(const name of ['cloud-job-tools.ops-20261022-2.js','cloud-jobs.workers-20261023-1.js','subtitle-requests.delete-20261023-3.js'])new vm.Script(fs.readFileSync(path.join(root,name),'utf8'));
- const html=fs.readFileSync(path.join(root,'index.html'),'utf8'),jobs=fs.readFileSync(path.join(root,'cloud-jobs.workers-20261023-1.js'),'utf8');
+ const workers=page.script('workers'),requests=page.script('requests');
+ for(const {file} of [toolsEntry,workers,requests])new vm.Script(fs.readFileSync(file,'utf8'),{filename:file});
+ const html=page.html,jobs=fs.readFileSync(workers.file,'utf8');
  assert(html.includes("script-src 'self'"));assert(!html.includes("'unsafe-inline'"));
- assert(html.indexOf('cloud-job-tools.ops')<html.indexOf('cloud-jobs.workers'));
+ assert(toolsEntry.index<workers.index);
  assert(jobs.includes("rpc('st_cloud_files'"));assert(jobs.includes('session.check()'));
  assert(jobs.includes('esc(row.reason)'));assert(!jobs.includes('>启动云端字幕</button>'));
+});
+test('entry resolution cannot silently fall back to missing, duplicate or retired scripts',t=>{
+ const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'subtitle-site-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const name='cloud-jobs.workers-20000101-1.js',tag=`<script defer src='./${name}?v=2#asset'></script>`;
+ const write=html=>fs.writeFileSync(path.join(dir,'index.html'),html);
+ const worker=()=>readSitePage(dir).script('workers');
+ fs.writeFileSync(path.join(dir,name),'');
+ write(`<!-- ${tag} --><template>${tag}</template><script data-src="${name}"></script>`);
+ assert.throws(worker,/expected one workers script, found 0/);
+ write(tag);assert.equal(worker().file,fs.realpathSync(path.join(dir,name)));
+ write(tag+tag);assert.throws(worker,/expected one workers script, found 2/);
+ write(tag.replace(name,'cloud-jobs.workers-20000102-1.js'));assert.throws(worker,{code:'ENOENT'});
+ write(tag.replace('./','../'));assert.throws(worker,/non-local/);
 });

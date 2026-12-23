@@ -7,6 +7,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'bot/plugins'))
@@ -27,15 +28,21 @@ class Event:
     def plain_result(self,text):return text
 calls=[]
 class Response:
-    status=200
+    def __init__(self,body,status):self.body,self.status=body,status
     async def __aenter__(self):return self
     async def __aexit__(self,*args):pass
-    async def json(self):return {'state':'bound','name':'synthetic-member'}
+    async def json(self):return self.body
 class Client:
-    def __init__(self,**kwargs):pass
-    async def __aenter__(self):return self
-    async def __aexit__(self,*args):pass
-    def post(self,url,**kwargs):calls.append((url,kwargs));return Response()
+    lookup_status=dispatch_status=200
+    def __init__(self,**kwargs):self.active=False
+    async def __aenter__(self):self.active=True;return self
+    async def __aexit__(self,*args):self.active=False
+    def post(self,url,**kwargs):
+        if not self.active:raise RuntimeError('Session is closed')
+        calls.append((url,kwargs))
+        if url.endswith('/st_qq_member_lookup'):
+            return Response({'member_id':'fixture-member-id'},self.lookup_status)
+        return Response({'state':'bound','name':'synthetic-member'},self.dispatch_status)
 module('aiohttp',ClientSession=Client,ClientTimeout=lambda **kwargs:None,ClientError=ConnectionError)
 module('astrbot');module('astrbot.api')
 module('astrbot.api.event',AstrMessageEvent=Event,filter=types.SimpleNamespace(event_message_type=lambda *a,**k:lambda f:f,EventMessageType=types.SimpleNamespace(ALL=1)))
@@ -61,8 +68,20 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await self.invoke(Event('我的任务',platform='other-bot'));await self.invoke(Event('我的任务',sender=''));self.assertEqual(calls,[])
     async def test_sender_is_from_event_not_command_and_command_stops_llm(self):
         e=Event('我的任务 pretend-owner');r=await self.invoke(e)
-        self.assertTrue(e.stopped);self.assertIn('synthetic-member',r[0]);self.assertEqual(len(calls),1)
-        _,args=calls[0];self.assertEqual(args['json']['p_sender'],logic.identity(e.platform,e.sender));self.assertFalse(args['allow_redirects'])
+        self.assertTrue(e.stopped);self.assertIn('synthetic-member',r[0])
+        self.assertEqual([url for url,_ in calls],[logic.GATEWAY+'/v1/rdb/rest/rpc/'+name for name in ('st_qq_dispatch','st_qq_member_lookup')])
+        for _,args in calls:
+            self.assertEqual(args['json']['p_sender'],logic.identity(e.platform,e.sender));self.assertFalse(args['allow_redirects'])
+        links=json.loads(self.bot.path.with_name('subtitle_member_links.json').read_text(encoding='utf-8'))
+        self.assertEqual(links,{'fixture-member-id':{'openid':e.sender,'platform_id':e.platform}})
+    async def test_lookup_failure_preserves_reply_and_dispatch_failure_skips_lookup(self):
+        with patch.object(Client,'lookup_status',503):
+            reply=await self.invoke(Event('我的任务'))
+        self.assertIn('synthetic-member',reply[0]);self.assertFalse(self.bot.path.with_name('subtitle_member_links.json').exists())
+        self.assertEqual(len(calls),2);calls.clear()
+        with patch.object(Client,'dispatch_status',503):
+            reply=await self.invoke(Event('我的任务'))
+        self.assertIn('暂不可用',reply[0]);self.assertEqual(len(calls),1)
     async def test_unlink_requires_explicit_confirmation(self):
         await self.invoke(Event('字幕解绑'));self.assertEqual(calls,[])
     async def test_failure_never_leaks_secret_or_exception(self):

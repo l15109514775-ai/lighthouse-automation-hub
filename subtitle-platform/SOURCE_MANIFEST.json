@@ -76,9 +76,9 @@
     {
       "path": "bot/plugins/astrbot_plugin_subtitle_bridge/main.py",
       "component": "bot",
-      "bytes": 4469,
-      "sha256": "226c25607f2010214d2168ac9381979d92a3b336bb3effeaf74f70ebccffc510",
-      "git_blob_sha": "f92e15b2956aedf7eaf81a6672e8aa9b30723f9d"
+      "bytes": 4688,
+      "sha256": "47ebaeea8dd5bb64d887f2e8c829e5fa4de62db118f77753cb5020defab06f76",
+      "git_blob_sha": "d895086c2c84daeb02a3446e87ffaa87ef40eb00"
     },
     {
       "path": "bot/plugins/astrbot_plugin_subtitle_bridge/metadata.yaml",
@@ -1000,9 +1000,9 @@
     {
       "path": "tests/bridge/test_plugin.py",
       "component": "tests",
-      "bytes": 4787,
-      "sha256": "6f1433fd26a670fde2bd2d3c445935c44d9ea9480a62f99b23f0ed97714f7df8",
-      "git_blob_sha": "e4035c18b7ab18d7b014563f3228cff2d9a5a0c2"
+      "bytes": 6121,
+      "sha256": "77fb31dab20815c64dc3c3878cee2a5564b4d4d63ae627ce45a73b17751c771c",
+      "git_blob_sha": "586498c43627c13a715ec073e2c4af0197e40e0b"
     },
     {
       "path": "tests/database/bootstrap.mjs",
@@ -1140,9 +1140,9 @@
     {
       "path": "tests/ported/identities/site.cjs",
       "component": "tests",
-      "bytes": 8284,
-      "sha256": "a27f8da45c32dffedc38b73d99ba9cc8313a996336b13bd23a22ff892f38f78b",
-      "git_blob_sha": "b5594cf89f0268eed7cb1f373eba36fa2bd08c9c"
+      "bytes": 9270,
+      "sha256": "dd267e4fdf97ceef8a404d4caf76081f8ae7b65047ec5ddeb80fed3018127c22",
+      "git_blob_sha": "98ec29247c2221ea2d95a8181a11fb29b009fd30"
     },
     {
       "path": "tests/ported/password-reset/reset.cjs",
@@ -1504,9 +1504,9 @@
     {
       "path": "worker/test_platform_worker.py",
       "component": "worker",
-      "bytes": 24217,
-      "sha256": "d6d5087821ed12240310a51915596a96c0077a4c306f0c8d133654f8b042a743",
-      "git_blob_sha": "0a19534f723c9a2acd41478eeffe6dc11ce68e03"
+      "bytes": 24704,
+      "sha256": "6e59a289e5cb09d32447a3645efd05ba0619a31bd8d294cccec0aa0cb8225845",
+      "git_blob_sha": "732e5f3f0858443d1da414367585dc89f0181488"
     },
     {
       "path": "worker/test_worker.py",
@@ -1523,6 +1523,13 @@
       "git_blob_sha": "8b137891791fe96927ad78e64b0aad7bded08bdc"
     },
     {
+      "path": "worker/tests/site-page.cjs",
+      "component": "worker",
+      "bytes": 2827,
+      "sha256": "feffd5070c723e440f79ec2fe6ff9a9fae0e2a5d9756f3704c10e1ea9f92361a",
+      "git_blob_sha": "6eea1eb34c018bea96e6d699a22fa3e00f78def5"
+    },
+    {
       "path": "worker/tests/test_operations.py",
       "component": "worker",
       "bytes": 9112,
@@ -1532,9 +1539,9 @@
     {
       "path": "worker/tests/test_operations_ui.cjs",
       "component": "worker",
-      "bytes": 6142,
-      "sha256": "c0c590bc49b9fe34581ea310f5f7dc46171fc92eb8af371734824f85597f973a",
-      "git_blob_sha": "a42f770a27a9e56d02120dc46d8087c06f6b7e82"
+      "bytes": 7482,
+      "sha256": "4e5ea1917f82cee6ad7249a2556e7e11a95d01f0b9c071e2badb3dc0bd999773",
+      "git_blob_sha": "fa689f1a748cacf1dfeb5f14d490e50e50b00b21"
     },
     {
       "path": "worker/tests/test_per_job.py",
@@ -1546,9 +1553,9 @@
     {
       "path": "worker/tests/test_stability.py",
       "component": "worker",
-      "bytes": 8164,
-      "sha256": "c878984d3996c47f7919eb8b3f54548b52e46e290f03d7bf438a09b4c4b2a823",
-      "git_blob_sha": "009d060d80906c0ee873015802dc4892d8ec86e6"
+      "bytes": 11532,
+      "sha256": "b66a5ad498bcd78e2cc61ed8d353330c514788e7122f354bbca6ee0beeaa7cd1",
+      "git_blob_sha": "80f4c1c5e9887821818dc0f63b5e4a29604c3942"
     },
     {
       "path": "worker/website/026_cloud_clips.sql",
@@ -1616,9 +1623,9 @@
     {
       "path": "worker/worker.py",
       "component": "worker",
-      "bytes": 31296,
-      "sha256": "70b607ad78d93fbf09ee353f9e9cbf5410019eac0f4daaf187a2db672252b272",
-      "git_blob_sha": "3c7b5022c397f4aa684f12c6e8914546539fb4ab"
+      "bytes": 33143,
+      "sha256": "90d1362391ebd75733ded794e21550acf2bc4591e37f3662cb47453ddf9f5674",
+      "git_blob_sha": "4d4867269e5132afa38b366f35df3fb57694ea12"
     },
     {
       "path": "开始配置.cmd",

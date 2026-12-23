@@ -123,9 +123,59 @@ class StabilityTests(unittest.TestCase):
                 worker.merge([cue(text=source)],[{'id':1,'zh':zh}])
 
     def test_saved_numeric_response_recovers_without_billing(self):
+        cfg=worker.read(Path(worker.__file__).with_name('config.example.json'))
+        for old_merge,observed_model in [(False,None),(True,'gpt-6.1-sol')]:
+            with self.subTest(old_merge=old_merge), tempfile.TemporaryDirectory() as tmp:
+                folder=Path(tmp)/'job/text/batch'; rows=[cue(text='2026')]
+                response={'status':'completed','usage':{'output_tokens':6},'output':[{'type':'message','content':[{'type':'output_text','text':'[{"id":1,"zh":"2026"}]'}]}]}
+                if observed_model:response['model']=observed_model
+                worker.save(folder/'response.json',response)
+                if old_merge:worker.save(folder/'merged.json',worker.merge(rows,[{'id':1,'zh':'2026'}]))
+                with patch.object(worker,'open_relay_request',side_effect=AssertionError('no network')),patch.object(worker,'reserve',side_effect=AssertionError('no charge')):
+                    result=worker.relay(rows,folder,cfg,'translate',[])
+                    self.assertEqual(worker.relay(rows,folder,cfg,'translate',[]),result)
+                self.assertEqual(result[0]['zh'],'2026')
+                self.assertEqual(worker.read(folder/'request-state.json'),{'state':'completed','phase':'translate','model':observed_model or 'unrecorded','usage':{'output_tokens':6},'actual_billing_verified':False})
+                self.assertFalse((folder.parents[1]/'request-ledger.json').exists())
+
+    def test_interrupted_merge_does_not_certify_stale_output(self):
+        cfg = worker.read(Path(worker.__file__).with_name('config.example.json'))
         with tempfile.TemporaryDirectory() as tmp:
-            folder=Path(tmp)/'job/text/batch'
-            worker.save(folder/'response.json',{'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'[{"id":1,"zh":"2026"}]'}]}]})
+            folder = Path(tmp) / 'job/text/batch'
+            rows = [cue()]
+            merged = folder / 'merged.json'
+            worker.save(merged, worker.merge(rows, [{'id': 1, 'zh': '旧稿'}]))
+            worker.save(folder / 'response.json', {
+                'status': 'completed',
+                'output': [{'type': 'message', 'content': [{'type': 'output_text',
+                    'text': json.dumps([{'id': 1, 'zh': '新稿'}])}]}],
+            })
+            save = worker.save
+
+            def interrupt(path, value):
+                if path == merged:
+                    raise OSError('interrupted merge')
+                save(path, value)
+
+            with patch.object(worker, 'reserve', side_effect=AssertionError('no charge')), \
+                 patch.object(worker, 'open_relay_request', side_effect=AssertionError('no network')):
+                with patch.object(worker, 'save', side_effect=interrupt):
+                    with self.assertRaisesRegex(OSError, 'interrupted merge'):
+                        worker.relay(rows, folder, cfg, 'translate', [])
+                self.assertEqual(worker.read(merged)[0]['zh'], '旧稿')
+                self.assertFalse((folder / 'request-state.json').exists())
+                result = worker.relay(rows, folder, cfg, 'translate', [])
+                self.assertEqual(result[0]['zh'], '新稿')
+                self.assertEqual(worker.read(merged), result)
+                self.assertEqual(worker.read(folder / 'request-state.json')['state'], 'completed')
+
+    def test_saved_incomplete_response_cannot_finalize_an_old_merge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)/'job/text/batch'; rows=[cue(text='2026')]
+            worker.save(folder/'merged.json',worker.merge(rows,[{'id':1,'zh':'2026'}]))
+            worker.save(folder/'response.json',{'status':'incomplete','output':[]})
+            cfg=worker.read(Path(worker.__file__).with_name('config.example.json'))
             with patch.object(worker,'open_relay_request',side_effect=AssertionError('no network')),patch.object(worker,'reserve',side_effect=AssertionError('no charge')):
-                result=worker.relay([cue(text='2026')],folder,worker.read(Path(worker.__file__).with_name('config.example.json')),'translate',[])
-            self.assertEqual(result[0]['zh'],'2026')
+                with self.assertRaisesRegex(RuntimeError,'incomplete; reconcile manually'):
+                    worker.relay(rows,folder,cfg,'translate',[])
+            self.assertFalse((folder/'request-state.json').exists())
