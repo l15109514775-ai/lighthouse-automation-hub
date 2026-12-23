@@ -68,6 +68,30 @@ def finish_intent(lane,attempt):
     sync_dir(STATE)
 
 
+def _canonical_id(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _require_no_pending(lane):
+    """Before every new claim the lane settles all its local pending markers."""
+    parent = STATE / 'dynamic' if lane == 'dynamic' else STATE
+    if parent.is_symlink():
+        raise HubError('OA_CLAIM_PATH_CONFLICT', review=True)
+    if lane == 'dynamic' and not parent.exists():
+        return
+    marker = {'dynamic': 'pending', 'draft': 'pending.json', 'review': 'publication-pending.json'}[lane]
+    for folder in parent.iterdir():
+        if folder.is_symlink():
+            raise HubError('OA_CLAIM_PATH_CONFLICT', review=True)
+        if folder.is_dir() and ((folder / marker).exists() or (folder / marker).is_symlink()):
+            raise HubError('OA_CLAIM_RECEIPT_CONFLICT', review=True)
+
+
 def claim(lane):
     options=LANES[lane][0]
     attempt=str(uuid.uuid4())
@@ -76,7 +100,7 @@ def claim(lane):
     if value=={} or (lane=='review' and value is None):
         finish_intent(lane,attempt)
         return attempt,None
-    if not isinstance(value,dict) or str(uuid.UUID(value['id']))!=value['id']:
+    if not isinstance(value,dict) or not _canonical_id(value.get('id')):
         raise HubError('OA_CLAIM_RESULT_INVALID', review=True)
     return attempt,value
 
@@ -89,13 +113,19 @@ def reconcile_claim(lane):
     if not path.exists():
         return False
     attempt=path.read_text('utf8')
-    if str(uuid.UUID(attempt))!=attempt:
+    if not _canonical_id(attempt):
         raise HubError('OA_CLAIM_INTENT_MISMATCH', review=True)
     options,active,unconfirmed,terminal=LANES[lane]
     receipt=rpc('lookup_attempt',attempt,**options)
+    # Migration 074 records a committed empty poll in the same transaction.
+    # A missing, stale or contradictory receipt cannot release an intent.
+    if receipt == {'state': 'empty', 'lane': lane, 'attempt': attempt}:
+        _require_no_pending(lane)
+        finish_intent(lane, attempt)
+        return False  # the scheduled cycle may proceed with a fresh attempt
     if (not isinstance(receipt,dict) or receipt.get('attempt')!=attempt or
             receipt.get('state') not in (*terminal,active) or
-            str(uuid.UUID(receipt['id']))!=receipt['id']):
+            not _canonical_id(receipt.get('id'))):
         raise HubError('OA_CLAIM_LOOKUP_UNRESOLVED', review=True)
     ident=receipt['id']
     folder=(STATE/'dynamic' if lane=='dynamic' else STATE)/ident
@@ -313,7 +343,11 @@ def cycle():
                 raise ValueError('cover_hash_mismatch')
             (folder/'oa-cover.jpg').write_bytes(cover)
         name=receive(job,folder)
-        (folder/'draft.json').write_text(json.dumps({'id':job_id,'uid':UID,'filename':name,'title':job['title'],'description':job['description'],'source':job['source'],'tags':job.get('tags'),'cover_hash':job.get('cover_hash')}))
+        # receive() verified the bytes before we pass their identity to the browser.
+        spec = dict(id=job_id, uid=UID, filename=name, bytes=job['bytes'], sha256=job['sha256'],
+                    title=job['title'], description=job['description'], source=job['source'],
+                    tags=job.get('tags'), cover_hash=job.get('cover_hash'))
+        durable(folder/'draft.json',json.dumps(spec))
         subprocess.run(['node','adapters/oa_private_draft.mjs',str(folder)],cwd=ROOT,
                        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=3900)
     except Exception as exc:
