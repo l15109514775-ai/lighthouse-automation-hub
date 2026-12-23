@@ -281,10 +281,55 @@ def _history_replaced(path, body, now):
         return False
 
 
+def backup_headroom(path, now):
+    # The summary is advisory. Never project arbitrary data from the worker.
+    unknown = {'status': 'unknown', 'code': 'BACKUP_BUDGET_INPUT_UNAVAILABLE'}
+    try:
+        doc = read_json(path, 16384)
+        at = doc['as_of']
+        if type(at) is not int or not 0 <= now - at <= 900:
+            return {'status': 'unknown', 'code': 'BACKUP_BUDGET_STALE'}
+        flags = {'ok':'BACKUP_BUDGET_OK', 'warning':'BACKUP_BUDGET_LOW',
+                 'critical':'BACKUP_BUDGET_SHORTFALL', 'disabled':'BACKUP_BUDGET_DISABLED'}
+        if doc.get('operation_open') is True:
+            return {'status':'unknown', 'code':'BACKUP_BUDGET_OPERATION_OPEN', 'as_of':at}
+        if doc['status'] not in flags or doc['code'] != flags[doc['status']]:
+            return unknown
+        result = {'status': doc['status'], 'code': doc['code'], 'as_of': at}
+        if result['status']=='disabled':
+            return result
+        if doc['month'] != datetime.fromtimestamp(now, CN).strftime('%Y-%m'):
+            return unknown
+        for key in ('remaining_runs','daily_remaining','monthly_remaining','typical_requests',
+                    'preflight_requests','projected_remaining','preflight_margin','extra_run_margin'):
+            val=doc[key]
+            if type(val) is not int or abs(val)>10**12:
+                return unknown
+            result[key]=val
+        if not 0 <= result['remaining_runs'] <= 31:
+            return unknown
+        for key in ('monthly_remaining','projected_remaining','preflight_margin','extra_run_margin'):
+            val=doc['bytes'][key]
+            if type(val) is not int or abs(val)>10**16:
+                return unknown
+            result['bytes_'+key]=val
+        for key in ('first_blocked_day','conservative_blocked_day'):
+            dates = [v for v in (doc[key],doc['bytes'][key]) if v is not None]
+            if any(datetime.strptime(v,'%Y-%m-%d').date().isoformat()!=v or v[:7]!=doc['month'] for v in dates):
+                return unknown
+            result[key]=min(dates,default=None)
+        return result
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
+        return unknown
+
+
 def backup_status(path, now):
     value = {'configured': None, 'status': 'unknown', 'last_verified_at': None,
              'last_verified_age_seconds': None, 'last_error_at': None, 'error_code': None, 'reason': 'not_integrated'}
     if path is None: return value
+    if Path('/usr/local/lib/lighthouse-backup-headroom/backup_headroom.py').is_file():
+        value['headroom'] = backup_headroom(Path('/var/lib/lighthouse-backup-headroom/headroom.json'),
+                                             time.time() if now is None else now)
     try:
         body = read_json(path)
         if now is None:

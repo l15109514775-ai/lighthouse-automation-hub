@@ -1,93 +1,135 @@
 #!/usr/bin/env python3
-"""Read-only check that every worker process started after its config file changed.
-
-This does not restart anything. It writes a JSON report and, when stale, an alert
-file plus a systemd journal line. Run on the host as root (needs docker inspect).
-"""
+"""Check config freshness without loading business code or reading config content."""
 import json
 import os
+from pathlib import Path, PurePosixPath
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 VERSION = 'worker-config-freshness-v1'
-ROOT = Path(os.environ.get('HUB_ROOT', '/opt/lighthouse-hub'))
+STATE = Path('/var/lib/lighthouse-worker-config')
+CONFIG = Path('/opt/lighthouse-hub/config')
 TARGETS = (
     ('lighthouse-hub-tweet-worker-1', 'tweet-worker'),
     ('lighthouse-hub-scheduler-1', 'scheduler'),
-    ('lighthouse-hub-video-worker-1', 'video-worker'),
+    ('lighthouse-hub-replay-acquisition-worker-1', 'replay-acquisition-worker'),
+    ('lighthouse-publication-replay-publication-worker-1', 'replay-publication-worker'),
 )
 STALE_GRACE_SECONDS = 60
+# Emit only HUB_CONFIG, status, start time and mount paths. Never read the
+# complete container environment into this process or a report.
+FORMAT = ('{{.State.Status}}|{{.State.StartedAt}}|'
+          '{{range .Config.Env}}{{if eq (index (split . "=") 0) "HUB_CONFIG"}}{{.}}{{end}}{{end}}\n'
+          '{{range .Mounts}}{{if eq .Type "bind"}}{{.Destination}}|{{.Source}}{{println}}{{end}}{{end}}')
 
 
-def docker(*args):
-    return subprocess.check_output(['docker', *args], text=True).strip()
+def inspect_worker(container):
+    result = subprocess.run(['/usr/bin/docker', 'inspect', '--type=container',
+                             '--format', FORMAT, container], capture_output=True,
+                            text=True, check=True, timeout=8, cwd='/',
+                            env={'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent'})
+    return result.stdout.splitlines()
+
+
+def config_source(config, mounts, base=CONFIG):
+    path = PurePosixPath(config)
+    if not path.is_absolute() or '..' in path.parts or path.suffix != '.toml':
+        raise ValueError('invalid config')
+    candidates = []
+    for line in mounts:
+        if not line:
+            continue
+        dest, source = line.split('|', 1)
+        dest, source = PurePosixPath(dest), Path(source)
+        if path.is_relative_to(dest):
+            candidates.append((len(dest.parts), source / path.relative_to(dest)))
+    if not candidates:
+        raise ValueError('no matching bind')
+    file = max(candidates, key=lambda item: item[0])[1]
+    if not file.is_relative_to(base) or '..' in file.parts or file.suffix != '.toml':
+        raise ValueError('unexpected mount')
+    if any(p.is_symlink() for p in (file, *file.parents)) or not file.is_file():
+        raise ValueError('not a regular file')
+    return file
+
+
+def check(container, label):
+    entry = {'container': container, 'label': label}
+    try:
+        head, *mounts = inspect_worker(container)
+        status, started_raw, setting = head.split('|')
+        entry.update(status=status, started_at=started_raw)
+        if status != 'running':
+            return dict(entry, error='NOT_RUNNING')
+        if not setting.startswith('HUB_CONFIG=/'):
+            return dict(entry, error='HUB_CONFIG_MISSING')
+        config = setting.split('=', 1)[1]
+        source = config_source(config, mounts)
+        started = datetime.fromisoformat(started_raw.replace('Z', '+00:00')).timestamp()
+        mtime = source.stat().st_mtime
+        delta = mtime - started
+        entry.update(config=config, config_source=str(source),
+                     config_mtime=datetime.fromtimestamp(mtime, timezone.utc).isoformat(),
+                     delta_seconds=round(delta, 3), stale=delta > STALE_GRACE_SECONDS)
+    except (OSError, ValueError, OverflowError, subprocess.SubprocessError) as exc:
+        entry['error'] = type(exc).__name__
+    return entry
+
+
+def snapshot():
+    now = time.time()
+    workers = [check(container, label) for container, label in TARGETS]
+    return {'version': VERSION, 'checked_at': datetime.fromtimestamp(now, timezone.utc).isoformat(),
+            'checked_at_beijing': datetime.fromtimestamp(now, timezone(timedelta(hours=8))).isoformat(),
+            'stale_grace_seconds': STALE_GRACE_SECONDS, 'workers': workers,
+            'stale': [{'container': w['container'], 'delta_seconds': w.get('delta_seconds')}
+                      for w in workers if w.get('stale') or w.get('error')]}
+
+
+def trusted_directory(folder):
+    if not folder.is_absolute() or '..' in folder.parts:
+        raise ValueError('unsafe path')
+    for parent in (folder, *folder.parents):
+        meta = parent.lstat()
+        if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022:
+            raise ValueError('unsafe directory')
+
+
+def replace_report(path, text):
+    trusted_directory(path.parent)
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError('unsafe report path')
+    writer = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode='w', encoding='utf-8')
+    try:
+        with writer:
+            writer.write(text + '\n')
+            writer.flush()
+            os.fsync(writer.fileno())
+        os.replace(writer.name, path)
+    finally:
+        Path(writer.name).unlink(missing_ok=True)
 
 
 def main():
-    checked_at = time.time()
-    workers = []
-    stale = []
-    for container, label in TARGETS:
-        entry = {'container': container, 'label': label}
-        try:
-            env_raw = docker('inspect', container, '--format', '{{json .Config.Env}}')
-            env = dict(item.split('=', 1) for item in json.loads(env_raw) if '=' in item)
-            state_raw = docker('inspect', container, '--format', '{{.State.Status}}|{{.State.StartedAt}}')
-            status, started_raw = state_raw.split('|', 1)
-            config = env.get('HUB_CONFIG')
-            entry.update(status=status, config=config, started_at=started_raw)
-            if status != 'running':
-                entry['error'] = 'NOT_RUNNING'
-            elif not config:
-                entry['error'] = 'HUB_CONFIG_MISSING'
-            else:
-                mounts = json.loads(docker('inspect', container, '--format', '{{json .Mounts}}'))
-                source = config
-                for mount in mounts:
-                    destination = mount.get('Destination', '').rstrip('/')
-                    if mount.get('Type') == 'bind' and (config == destination or config.startswith(destination + '/')):
-                        source = mount['Source'] + config[len(destination):]
-                        break
-                entry['config_source'] = source
-                config_file = Path(source)
-                started = datetime.fromisoformat(started_raw.replace('Z', '+00:00')).timestamp()
-                mtime = config_file.stat().st_mtime
-                delta = mtime - started
-                entry.update(config_mtime=datetime.fromtimestamp(mtime, timezone.utc).isoformat(),
-                             delta_seconds=round(delta, 3), stale=delta > STALE_GRACE_SECONDS)
-                if entry['stale']:
-                    stale.append(entry)
-        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-            entry['error'] = type(exc).__name__
-            stale.append(entry)
-        workers.append(entry)
-
-    report = {
-        'version': VERSION,
-        'checked_at': datetime.fromtimestamp(checked_at, timezone.utc).isoformat(),
-        'checked_at_beijing': datetime.fromtimestamp(
-            checked_at, timezone(timedelta(hours=8))).isoformat(),
-        'stale_grace_seconds': STALE_GRACE_SECONDS,
-        'workers': workers,
-        'stale': [{'container': item['container'], 'delta_seconds': item.get('delta_seconds')} for item in stale],
-    }
-    folder = ROOT / 'data' / 'ops-maintenance'
-    folder.mkdir(parents=True, exist_ok=True)
-    report_path = folder / 'worker-config-freshness.json'
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=1) + '\n', 'utf-8')
-    os.chmod(report_path, 0o600)
-    if stale:
-        alert_path = folder / 'worker-config-freshness.alert'
-        alert_path.write_text(datetime.now(timezone.utc).isoformat() + '\n', 'utf-8')
-        os.chmod(alert_path, 0o600)
-        names = ','.join(item['container'] for item in stale)
-        subprocess.run(['logger', '-t', 'lighthouse-worker-config-freshness', '-p', 'user.err',
-                        'stale worker config: ' + names], check=False)
-        return 1
-    return 0
+    trusted_directory(Path(__file__).parent)
+    report = snapshot()
+    if sys.argv[1:] == ['--probe']:
+        print(json.dumps({'targets': len(report['workers']), 'stale': report['stale']}))
+    elif not sys.argv[1:]:
+        replace_report(STATE / 'worker-config-freshness.json', json.dumps(report, indent=1))
+        alert = STATE / 'worker-config-freshness.alert'
+        if report['stale']:
+            replace_report(alert, report['checked_at'])
+            print('STALE_WORKER_CONFIG', ','.join(row['container'] for row in report['stale']), file=sys.stderr)
+        else:
+            alert.unlink(missing_ok=True)
+    else:
+        raise ValueError('unsupported option')
+    return int(bool(report['stale']))
 
 
 if __name__ == '__main__':

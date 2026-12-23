@@ -5,4 +5,18 @@ Requires=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 /opt/lighthouse-hub/data/ops-tools/worker_config_freshness_v1.py
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/lighthouse-worker-config/worker_config_freshness_v1.py
+StateDirectory=lighthouse-worker-config
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+TimeoutStartSec=45s

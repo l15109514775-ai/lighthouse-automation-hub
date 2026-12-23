@@ -1,0 +1,29 @@
+[Unit]
+Description=Check CloudBase backup budget headroom from local ledger
+
+[Service]
+Type=oneshot
+User=10001
+Group=10001
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/lighthouse-backup-headroom/backup_headroom.py --config /opt/lighthouse-hub/config/cloudbase-backup.toml --ledger /opt/lighthouse-hub/data/cloudbase-backup-state/ledger.sqlite3 --state-dir /var/lib/lighthouse-backup-headroom
+StateDirectory=lighthouse-backup-headroom
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=15
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+InaccessiblePaths=-/opt/lighthouse-hub/data/browser-profiles -/opt/lighthouse-hub/media -/etc/lighthouse-hub -/run/docker.sock
+StandardOutput=null
+StandardError=journal
+SyslogLevel=warning
+MemoryMax=128M
+TasksMax=8

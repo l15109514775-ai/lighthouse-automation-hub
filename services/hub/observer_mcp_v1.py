@@ -241,7 +241,30 @@ class DailyReport(PublicModel):
     charges_confirmed: Literal[False]
 
 
+class BackupHeadroom(PublicModel):
+    status: Literal['ok','warning','critical','unknown','disabled']
+    code: Literal['BACKUP_BUDGET_OK','BACKUP_BUDGET_LOW','BACKUP_BUDGET_SHORTFALL',
+                  'BACKUP_BUDGET_DISABLED','BACKUP_BUDGET_INPUT_UNAVAILABLE',
+                  'BACKUP_BUDGET_OPERATION_OPEN','BACKUP_BUDGET_STALE']
+    as_of: Nonnegative | None = None
+    remaining_runs: Count | None = None
+    daily_remaining: int | None = None
+    monthly_remaining: int | None = None
+    typical_requests: int | None = None
+    preflight_requests: int | None = None
+    projected_remaining: int | None = None
+    preflight_margin: int | None = None
+    extra_run_margin: int | None = None
+    bytes_monthly_remaining: int | None = None
+    bytes_projected_remaining: int | None = None
+    bytes_preflight_margin: int | None = None
+    bytes_extra_run_margin: int | None = None
+    first_blocked_day: Annotated[str, Field(pattern=r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')] | None = None
+    conservative_blocked_day: Annotated[str, Field(pattern=r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$')] | None = None
+
+
 class Backup(PublicModel):
+    headroom: BackupHeadroom | None = None
     configured: bool | None = None
     status: Code
     last_verified_at: Nonnegative | None = None
@@ -618,6 +641,15 @@ def current_incidents(body):
         if pipeline['paused']:
             add('pipeline','queue_paused','PIPELINE_PAUSED','manual_resume','warning',pipeline=pipeline['name'])
     backup=body['backup']
+    forecast=backup.get('headroom') or {}
+    level=forecast.get('status')
+    if level in ('warning','critical','unknown') and forecast.get('code')!='BACKUP_BUDGET_OPERATION_OPEN':
+        add('backup_budget','observation',forecast['code'],'observe','warning')
+        summary={'warning':'按近期用量估算，云备份本月预算余量偏低。',
+                 'critical':'按近期用量估算，云备份可能无法通过后续预算预检。',
+                 'unknown':'云备份预算预测数据暂不可用。'}[level]
+        issues[-1].update(summary=summary, next_action='核对备份请求数、传输字节和剩余计划。单独查看最近一次备份结果。',
+                          budget=forecast)
     if backup['status']=='last_run_failed':
         code=bounded_code(backup['error_code']) or 'BACKUP_LAST_RUN_FAILED'
         reason=category_for(code)
