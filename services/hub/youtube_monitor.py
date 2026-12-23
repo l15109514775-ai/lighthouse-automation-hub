@@ -12,7 +12,7 @@ class YouTubeMonitor:
         self.feed = YouTubeFeed()
         self.youtube = YouTubeOfficial(http)
 
-    def _poll(self, key, *, error=None, metadata=None, next_check=0):
+    def _poll(self, key, *, error=None, metadata=None, next_check=0, align_feed_schedule=False):
         now = time.time()
         with self.store.transaction() as db:
             db.execute('''INSERT INTO source_polls VALUES(?,?,?,?,?,?)
@@ -20,6 +20,12 @@ class YouTubeMonitor:
                 last_success_at=COALESCE(excluded.last_success_at,source_polls.last_success_at),
                 error_code=excluded.error_code,metadata=excluded.metadata,next_check_at=excluded.next_check_at''',
                 (key, now, None if error else now, error, encode(metadata or {}), next_check))
+            if align_feed_schedule:
+                # The scheduler advances on enqueue, but the feed cooldown starts
+                # after the response. An early tick would skip another full period.
+                # Never add a schedule, shorten a later deadline or requeue a job.
+                db.execute("""UPDATE schedules SET next_due=?
+                    WHERE name='youtube_feed' AND next_due < ?""", (next_check, next_check))
 
     def feeds(self, job):
         fallback=os.getenv('HUB_CHISE_RSS_SINCE')
@@ -74,14 +80,19 @@ class YouTubeMonitor:
                     self._poll(key,error=exc.code)
                     raise HubError(code,review=True) from None
                 # A feed's 404 is real unavailability, never evidence that a stream ended.
-                if gate and exc.code in ('YOUTUBE_FEED_SERVER_ERROR','YOUTUBE_FEED_NETWORK_ERROR'):
+                transient_rss = gate is not None and exc.code in (
+                    'YOUTUBE_FEED_SERVER_ERROR', 'YOUTUBE_FEED_NETWORK_ERROR')
+                if transient_rss:
                     # Keep existing candidates moving while the Atom endpoint is down.
                     from .rss_replay_discovery import collect
                     rss_outcomes=collect(self.store,{'channel_id':channel,'videos':[]},float(fallback),max_attempts=self.settings.config['max_attempts'])
                     delay=1800
                 else:
                     delay = 0 if exc.retryable and job['attempts'] < self.settings.config['max_attempts'] else 86400
-                self._poll(key, error=exc.code, next_check=time.time() + delay if delay else 0)
+                scheduled_feed = (transient_rss and job.get('source_platform') == 'scheduler'
+                                  and job.get('job_type') == 'youtube_feed' and job.get('queue') == 'system')
+                self._poll(key, error=exc.code, next_check=time.time() + delay if delay else 0,
+                           align_feed_schedule=scheduled_feed)
                 failures.append({'channel_id':channel,'error_code':exc.code})
                 self.store.event('review.required', {'code':exc.code,'source':key}, dedup_key=key)
                 if exc.retryable and not (gate and delay):
