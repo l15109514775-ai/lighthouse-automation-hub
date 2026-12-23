@@ -26,25 +26,20 @@ function renderDelivery(d){
  }
  return `<section class="version"><header><b>V${d.version_no} · ${d.source==='manual'?'成员交付':'Codex 初稿'}</b><div class="version-actions">${controls}</div></header><p>${esc(who(d.submitted_by))} · ${esc(new Date(d.created_at).toLocaleString('zh-CN'))}</p><p class="pre">${esc(d.notes)}</p>${body}<div class="hash">SHA-256（${artifact?'提交端文件校验':'保存正文'}） ${esc(d.content_sha256)}</div></section>`;
 }
-async function openTask(id){
- if(mediaBusy)throw Error('请等待上传完成，或先取消上传');
- currentTask=data.tasks.find(t=>t.id===id);if(!currentTask)throw Error('任务已被删除或不在当前列表');
- detail=await rpc('st_task_detail',{p_task:id});
+renderTaskDetails=function(id){
  $('#task-title').textContent=currentTask.title;$('#task-description').textContent=currentTask.description;$('#dialog-message').textContent='';$('#delivery-form').reset();$('#review-form').reset();
  const claim=data.claims.find(c=>c.task_id===id),mine=claim?.member_id===data.me.id,isMedia=!!MediaFiles.config(currentTask.kind);
  $('#task-actions').replaceChildren();if(currentTask.state==='open')action('认领任务',()=>rpc('st_claim_task',{p_task:id}));if(currentTask.state==='claimed'&&(mine||data.can_manage))action('释放认领',()=>rpc('st_release_task',{p_task:id}));
  $('#delivery-form').hidden=!(mine&&['claimed','submitted'].includes(currentTask.state))&&!(data.can_manage&&currentTask.state==='open'&&!isMedia);
  $('#delivery-source').querySelector('[value="codex"]').hidden=!data.can_manage||currentTask.state!=='open';$('#delivery-source').value=currentTask.state==='open'&&!isMedia?'codex':'manual';
  configureDelivery(currentTask.kind);
- $('#review-form').hidden=!(data.can_review&&currentTask.state==='submitted'&&detail.deliveries[0]?.submitted_by!==data.me.id);
  $('#versions').innerHTML=detail.deliveries.map(renderDelivery).join('')||empty('还没有交付版本。');
  $('#reviews').innerHTML=detail.reviews.map(r=>`<div class="version"><b>${esc(who(r.reviewer_id))} · ${r.decision==='approved'?'审核通过':'退回修改'}</b><p>${esc(r.feedback)}</p></div>`).join('')||empty('尚无审核记录。');
  document.querySelectorAll('[data-download]').forEach(b=>b.onclick=()=>downloadDelivery(b.dataset.download));document.querySelectorAll('[data-original]').forEach(b=>b.onclick=()=>downloadDelivery(b.dataset.original,true));
  document.querySelectorAll('[data-file]').forEach(b=>b.onclick=()=>run(()=>downloadMedia(b.dataset.file),'#dialog-message'));
  document.querySelectorAll('[data-preview]').forEach(b=>b.onclick=()=>run(()=>previewMedia(b.dataset.preview),'#dialog-message'));
  $('#delete-task').hidden=!data.can_manage;
- if(!$('#task-dialog').open)$('#task-dialog').showModal();
-}
+};
 async function signedMedia(id){
  const artifact=detail.artifacts.find(a=>a.id===id);if(!artifact)throw Error('文件记录不存在');
  const s=await request('/v1/storages/object/sign/subtitle-deliveries/'+MediaFiles.objectPath(artifact.object_path),{expiresIn:600});
@@ -71,28 +66,31 @@ function sendMediaFile(session,file,mime,signal,partOffset=0,totalSize=file.size
  if(signal.aborted){done();reject(Error('已取消上传'));return;}xhr.send(file);
  });}
 $('#delivery-form').onsubmit=e=>{
- if(!MediaFiles.config(currentTask.kind)){textDeliverySubmit(e);return;}
+ const ticket=taskTicket;
+ if(!ticket?.active()||!$('#task-dialog').open||e.currentTarget.hidden){e.preventDefault();return;}
+ if(!MediaFiles.config(currentTask.kind))return textDeliverySubmit(e);
  e.preventDefault();const form=e.currentTarget;
  submitForm(form,async f=>{
   const file=$('#delivery-file').files[0];if(!file)throw Error('请选择交付文件');
   if(mediaBusy)throw Error('文件正在上传');
   const mime=MediaFiles.mime(currentTask.kind,file.name,file.size,new Uint8Array(await file.slice(0,16).arrayBuffer()));
+  if(!ticket.active()||mediaBusy)return;
   mediaBusy=true;mediaAbort=new AbortController();$('#dialog-message').textContent='';$('#cancel-upload').hidden=false;$('#cancel-upload').disabled=false;$('#delete-task').disabled=true;
   try{
    uploadProgress('正在计算文件校验…',0);
    const hash=await MediaFiles.hash(file,p=>uploadProgress('正在计算文件校验：'+Math.round(p*100)+'%',p),mediaAbort.signal);
-   const session=await rpc(file.size>4194304?'st_upload_begin_chunked':'st_upload_begin',{p_task:currentTask.id,p_filename:file.name,p_mime:mime,p_size:file.size,p_sha256:hash});
+   const session=await rpc(file.size>4194304?'st_upload_begin_chunked':'st_upload_begin',{p_task:ticket.id,p_filename:file.name,p_mime:mime,p_size:file.size,p_sha256:hash});
    uploadProgress('开始上传…',0);
    if(session.chunk_size){for(let index=0,offset=0;offset<file.size;index++,offset+=session.chunk_size){await sendMediaFile({...session,path:session.path+'/part-'+String(index).padStart(4,'0')},file.slice(offset,offset+session.chunk_size),mime,mediaAbort.signal,offset,file.size);}}
    else await sendMediaFile(session,file,mime,mediaAbort.signal);
    uploadProgress('上传完成，正在保存交付版本…',1);await rpc('st_upload_finish',{p_upload:session.id,p_notes:f.get('notes')});
-   mediaBusy=false;await load();await openTask(currentTask.id);$('#dialog-message').textContent='文件交付已保存，原文件可下载。';
+   mediaBusy=false;await refreshOpenTask(ticket,'文件交付已保存，原文件可下载。');
   }finally{mediaBusy=false;mediaAbort=null;$('#cancel-upload').hidden=true;$('#delete-task').disabled=false;}
  },'#dialog-message');
 };
 $('#cancel-upload').onclick=()=>mediaAbort?.abort();
-$('#close-task').onclick=()=>{if(mediaBusy){$('#dialog-message').textContent='上传中，请先点击“取消上传”或等待完成。';return;}$('#task-dialog').close();};
-$('#task-dialog').addEventListener('cancel',e=>{if(mediaBusy){e.preventDefault();$('#dialog-message').textContent='上传中，请先取消上传。';}});
+$('#close-task').onclick=()=>{if(mediaBusy){$('#dialog-message').textContent='上传中，请先点击“取消上传”或等待完成。';return;}dismissTask();$('#task-dialog').close();};
+$('#task-dialog').addEventListener('cancel',e=>{if(mediaBusy){e.preventDefault();$('#dialog-message').textContent='上传中，请先取消上传。';return;}dismissTask();});
 function askDelete(kind){
  if(mediaBusy){$('#dialog-message').textContent='请先完成或取消上传';return;}
  const item=kind==='project'?data.projects.find(p=>p.id===project):currentTask;if(!item)return;

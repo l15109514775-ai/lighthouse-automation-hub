@@ -14,7 +14,7 @@ function paint(r){
  $('#todo-summary').innerHTML=[['当前范围待办',r.summary.total],['本人任务',r.summary.mine],['可审核',r.summary.review],['退回修改',r.summary.returned],['已逾期',r.summary.overdue]].map(([label,n])=>`<div class="stat"><span>${esc(label)}</span><b>${esc(n)}</b></div>`).join('');
  $('#todo-list').innerHTML=r.items.map(t=>`<article class="todo-item"><div><p class="muted small">${esc(t.project_title)} · ${esc(kinds[t.kind]||'其他')}</p><h3>${esc(t.title)}</h3><div class="todo-tags"><span class="badge ${esc(t.state)}">${esc(states[t.state]||t.state)}</span>${t.returned?'<span class="todo-alert">退回修改</span>':''}${t.needs_review?'<span class="todo-tag">等待你审核</span>':''}${t.overdue?'<span class="todo-alert">已逾期</span>':''}</div><p class="muted">负责人：${esc(t.assignee_name||'待认领')}<br>截止：${esc(dateText(t.due_at))}${t.due_at?'（北京时间）':''}</p></div><button type="button" data-todo-task="${esc(t.id)}">打开任务 →</button></article>`).join('')||empty(scope==='team'?'全组暂无待办任务。':'暂无本人任务或待审核稿件。可在任务工作台认领任务。');
  $('#todo-page').textContent=`第 ${Math.floor(offset/50)+1} 页 · 共 ${r.summary.total} 项`;$('#todo-prev').disabled=offset===0;$('#todo-next').disabled=offset+50>=r.summary.total;
- panel.querySelectorAll('[data-todo-task]').forEach(b=>b.onclick=()=>run(async()=>{b.disabled=true;try{const item=report?.items.find(t=>t.id===b.dataset.todoTask);if(!item)throw Error('请刷新待办后重试');project=item.project_id;switchView('board');await load();await openTask(item.id);}finally{b.disabled=false}},'#notice'));
+ panel.querySelectorAll('[data-todo-task]').forEach(b=>b.onclick=()=>run(async()=>{b.disabled=true;try{const item=report?.items.find(t=>t.id===b.dataset.todoTask);if(!item)throw Error('请刷新待办后重试');const ticket=++serial;project=item.project_id;switchView('board');await load();if(ticket===serial&&view==='board'&&project===item.project_id)await openTask(item.id);}finally{b.disabled=false}},'#notice'));
 }
 async function refreshTodo(){
  if(!token||!data?.me)return;
@@ -44,14 +44,20 @@ dueDialog.innerHTML='<form id="deadline-form"><h2>设置任务截止时间</h2><
 document.body.append(dueDialog);$('#deadline-close').onclick=()=>dueDialog.close();
 const beforeOpen=openTask;
 openTask=async function(id){
- const session=SessionFence.capture(),context=await rpc('st_task_work_context',{p_task:id});session.check();
- if(!data||context.task.project_id!==project)throw Error('项目已切换，请重新打开任务');
+ const ticket=beforeOpen.begin?.(id), session=SessionFence.capture();
+ const context=await rpc('st_task_work_context',{p_task:id});
+ if(ticket&&!ticket.active())return false;
+ session.check();
+ if(!data||context.task?.id!==id||context.task.project_id!==project||(context.claim&&context.claim.task_id!==id))throw Error('项目已切换，请重新打开任务');
  data.tasks=data.tasks.filter(t=>t.id!==id);data.tasks.push(context.task);data.claims=data.claims.filter(c=>c.task_id!==id);if(context.claim)data.claims.push(context.claim);
- await beforeOpen(id);session.check();
+ const opened=await beforeOpen(id,ticket);
+ if(opened===false||(ticket&&!ticket.active()))return false;
+ session.check();
  const due=document.createElement('p');due.className='muted';due.textContent='截止：'+dateText(context.task.due_at)+(context.task.due_at?'（北京时间）':'');$('#task-actions').append(due);
  if(data.can_manage&&['open','claimed','submitted'].includes(context.task.state)){
   const b=document.createElement('button');b.type='button';b.textContent='设置截止时间';b.onclick=()=>{deadlineTask=id;$('#deadline-name').textContent=context.task.title;$('#deadline-message').textContent='';$('#deadline-value').value=context.task.due_at?new Date(Date.parse(context.task.due_at)+8*3600000).toISOString().slice(0,16):'';dueDialog.showModal();};$('#task-actions').append(b);
  }
+ return opened;
 };
 $('#deadline-form').onsubmit=e=>{e.preventDefault();run(async()=>{const session=SessionFence.capture(),id=deadlineTask,raw=$('#deadline-value').value;$('#deadline-save').disabled=true;try{const due=raw?new Date(raw+':00+08:00').toISOString():null;await rpc('st_task_deadline',{p_task:id,p_due:due});session.check();dueDialog.close();await load();await openTask(id);$('#dialog-message').textContent='截止时间已保存。';}finally{$('#deadline-save').disabled=false;}},'#deadline-message');};
 

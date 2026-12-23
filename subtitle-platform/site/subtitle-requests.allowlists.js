@@ -125,58 +125,118 @@ const beforeRequestLoad=load;load=async function(){await beforeRequestLoad();try
 const beforeRequestLogout=logout;logout=function(){requestUploadAbort?.abort();requestDialog.close();closeRequestDelete(false);approvalRequest=null;subtitleRequests=[];showDeletedSubtitleRequests=false;$('#subtitle-request-list').replaceChildren();$('#subtitle-request-form').reset();requestStatus('');$('#subtitle-request-message').textContent='';beforeRequestLogout();};$('#logout').onclick=logout;
 setInterval(()=>{if(document.visibilityState==='visible'&&data?.me&&!requestDialog.open&&subtitleRequests.some(r=>['uploading','pending'].includes(r.state)))loadSubtitleRequests().catch(()=>{});},30000);
 
-let autoPolicyLoading=false,autoPolicyLoaded=false;
 async function renderAutoPolicyPanel(){
  const body=document.querySelector('#subtitle-auto-policy-body');
  if(!data?.me?.owner||!body||body.dataset.loaded)return;
- const session=SessionFence.capture();body.dataset.loaded='pending';
- try{const value=await rpc('st_subtitle_auto_policy_list');session.check();if(body.isConnected){renderAutoPolicy(value);body.dataset.loaded='yes';}}
- catch(error){if(body.isConnected){delete body.dataset.loaded;body.textContent=error.message;}}
+ const session=SessionFence.capture();
+ body.dataset.loaded='pending';
+ try{
+  const value=await rpc('st_subtitle_auto_policy_list');
+  session.check();
+  if(body.isConnected){renderAutoPolicy(value);body.dataset.loaded='yes';}
+ }catch(error){
+  if(body.isConnected){delete body.dataset.loaded;body.textContent=error.message;}
+ }
 }
+
+function policyInteger(input,max,label){
+ const text=input.value.trim();
+ if(!/^\d+$/.test(text)||Number(text)>max)throw Error(label+'请填写 0 到 '+max+' 之间的整数');
+ return Number(text);
+}
+
+// RPCs always use seconds. Expose any residual historical seconds explicitly,
+// so saving an unrelated toggle never rounds or inflates a stored allowance.
+function policyDurationField(seconds,global){
+ const id=global?'id="auto-global-seconds"':'';
+ const max=global?1440:120;
+ if(!Number.isInteger(seconds)||seconds<0||seconds>max*60)throw Error('每日时长数据无效，请刷新后核对');
+ const remainder=seconds%60;
+ return `<input type="number" ${id} class="auto-seconds" min="0" max="${max}" step="1" aria-label="每天分钟" value="${Math.floor(seconds/60)}" style="width:6em">`
+  +(remainder?` 分 <input type="number" class="auto-remainder" min="0" max="59" step="1" value="${remainder}" aria-label="额外秒数" style="width:5em"> 秒`:'');
+}
+
+function policyDurationSeconds(scope,max){
+ const minutes=policyInteger(scope.querySelector('.auto-seconds'),max,'每天分钟');
+ const extra=scope.querySelector('.auto-remainder');
+ const seconds=minutes*60+(extra?policyInteger(extra,59,'额外秒数'):0);
+ if(seconds>max*60)throw Error('每日时长不可超过 '+max+' 分钟');
+ return seconds;
+}
+
 function renderAutoPolicy(value){
  const body=document.getElementById('subtitle-auto-policy-body');if(!body)return;
  const limits=value.limits||{enabled:true,daily_jobs:6,daily_seconds:7200};
- const rows=(value.members||[]).map(m=>`<tr data-member="${esc(m.member_id)}">
+ const archived=new Set((value.deleted||[]).map(m=>m.member_id));
+ const rows=(value.members||[]).filter(m=>!archived.has(m.member_id)).map(m=>`<tr data-member="${esc(m.member_id)}">
   <td>${esc(m.name)}</td>
   <td><input type="checkbox" class="auto-enabled" ${m.enabled?'checked':''}></td>
   <td><input type="number" class="auto-jobs" min="0" max="10" value="${Number(m.daily_jobs)}" style="width:5em"></td>
-  <td><input type="number" class="auto-seconds" min="0" max="7200" step="60" value="${Number(m.daily_seconds)}" style="width:7em"></td>
+  <td>${policyDurationField(m.daily_seconds,false)}</td>
   <td><button type="button" class="auto-save">保存</button><button type="button" class="auto-delete">移入回收站</button></td></tr>`).join('');
- const deleted=(value.deleted||[]).map(m=>`<article class="version"><header><b>${esc(m.name)}</b><span class="badge">已删除</span></header><p class="muted">删除于 ${esc(new Date(m.deleted_at).toLocaleString('zh-CN'))} · 30 天后自动清理</p><button type="button" data-auto-restore="${esc(m.member_id)}">恢复白名单</button></article>`).join('');
- body.innerHTML=`<p class="muted">自动审批只对勾选成员生效；按北京时间每天统计，超限的申请会留在待审批列表。单条上限仍为 20 分钟 / 1 GiB。</p>
- <div class="toolbar" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+ const deleted=(value.deleted||[]).map(m=>`<article class="version"><header><b>${esc(m.name)}</b><span class="badge">已停用</span></header><p class="muted">移入回收站于 ${esc(new Date(m.deleted_at).toLocaleString('zh-CN'))} · 恢复后需重新勾选并保存才能启用</p><button type="button" data-auto-restore="${esc(m.member_id)}">恢复为停用</button></article>`).join('');
+ body.innerHTML=`<p class="muted">自动审批只对勾选成员生效。按北京时间每天统计，超限的申请留在待审批列表。单条上限仍为 20 分钟 / 1 GiB。</p>
+ <div class="toolbar" id="auto-global-toolbar" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
   <label><input type="checkbox" id="auto-global-enabled" ${limits.enabled?'checked':''}> 总开关</label>
   <label>每日任务 <input type="number" id="auto-global-jobs" min="0" max="50" value="${Number(limits.daily_jobs)}" style="width:5em"></label>
-  <label>每日分钟 <input type="number" id="auto-global-seconds" min="0" max="86400" step="60" value="${Number(limits.daily_seconds)}" style="width:7em"></label>
+  <div>每日分钟 ${policyDurationField(limits.daily_seconds,true)}</div>
   <button type="button" id="auto-global-save">保存全局限额</button>
  </div>
  <table class="table"><thead><tr><th>成员</th><th>启用</th><th>每天条数</th><th>每天分钟</th><th></th></tr></thead><tbody>${rows||'<tr><td colspan="5">没有可配置的成员</td></tr>'}</tbody></table>
  <details id="auto-policy-trash"><summary>已删除白名单（${(value.deleted||[]).length}）</summary>${deleted||'<p class="muted">暂无已删除白名单。</p>'}</details>
- <p id="subtitle-auto-policy-message" class="muted"></p>`;
- document.getElementById('auto-global-save').onclick=()=>saveAutoPolicy(async()=>{
-  await rpc('st_subtitle_auto_limits_set',{p_enabled:document.getElementById('auto-global-enabled').checked,
-   p_daily_jobs:Number(document.getElementById('auto-global-jobs').value),
-   p_daily_seconds:Number(document.getElementById('auto-global-seconds').value)});
- });
+ <p id="subtitle-auto-policy-message" role="status" class="muted"></p>`;
+ const save=(name,params,note='已保存。')=>saveAutoPolicy(body,name,params,note);
+ body.querySelector('#auto-global-save').onclick=()=>save('st_subtitle_auto_limits_set',()=>({
+  p_enabled:body.querySelector('#auto-global-enabled').checked,
+  p_daily_jobs:policyInteger(body.querySelector('#auto-global-jobs'),50,'每日任务'),
+  p_daily_seconds:policyDurationSeconds(body.querySelector('#auto-global-toolbar'),1440)
+ }));
  body.querySelectorAll('tr[data-member]').forEach(row=>{
   const member=row.dataset.member;
-  row.querySelector('.auto-save').onclick=()=>saveAutoPolicy(async()=>{
-   await rpc('st_subtitle_auto_policy_set',{p_member:member,
-    p_enabled:row.querySelector('.auto-enabled').checked,
-    p_daily_jobs:Number(row.querySelector('.auto-jobs').value),
-    p_daily_seconds:Number(row.querySelector('.auto-seconds').value)});
-  });
-  row.querySelector('.auto-delete').onclick=()=>saveAutoPolicy(async()=>{
-   if(!confirm('将此成员移入自动审批白名单回收站？30 天后自动清理；期间可恢复。'))return;
-   await rpc('st_subtitle_auto_policy_set_deleted',{p_member:member,p_deleted:true});
-  });
+  row.querySelector('.auto-save').onclick=()=>save('st_subtitle_auto_policy_set',()=>({
+   p_member:member,p_enabled:row.querySelector('.auto-enabled').checked,
+   p_daily_jobs:policyInteger(row.querySelector('.auto-jobs'),10,'每日任务'),
+   p_daily_seconds:policyDurationSeconds(row,120)
+  }));
+  row.querySelector('.auto-delete').onclick=()=>{
+   if(!confirm('将此成员移入自动审批白名单回收站并停用？恢复后需重新勾选启用。'))return;
+   return save('st_subtitle_auto_policy_set_deleted',()=>({p_member:member,p_deleted:true}),'已停用并移入回收站。');
+  };
  });
- body.querySelectorAll('[data-auto-restore]').forEach(button=>button.onclick=()=>saveAutoPolicy(async()=>{
-  await rpc('st_subtitle_auto_policy_set_deleted',{p_member:button.dataset.autoRestore,p_deleted:false});
- }));
+ body.querySelectorAll('[data-auto-restore]').forEach(button=>button.onclick=()=>
+  save('st_subtitle_auto_policy_set_deleted',()=>({p_member:button.dataset.autoRestore,p_deleted:false}),'已恢复，仍为停用。'));
 }
-async function saveAutoPolicy(action){
- const message=document.getElementById('subtitle-auto-policy-message');
- try{await action();autoPolicyLoaded=false;const value=await rpc('st_subtitle_auto_policy_list');autoPolicyLoaded=true;renderAutoPolicy(value);message.textContent='已保存。';}
- catch(error){message.textContent=error.message;}
+
+async function saveAutoPolicy(body,name,params,note){
+ if(!data?.me?.owner||!body.isConnected||body.dataset.saving)return;
+ const session=SessionFence.capture();
+ const buttons=body.querySelectorAll('button');
+ const message=text=>{body.querySelector('#subtitle-auto-policy-message').textContent=text;};
+ let actionStarted=false,acknowledged=false;
+ body.dataset.saving='yes';
+ buttons.forEach(b=>b.disabled=true);
+ try{
+  const payload=params();
+  session.check();
+  actionStarted=true;
+  message('正在保存…');
+  await rpc(name,payload);
+  acknowledged=true;
+  session.check();
+  if(!body.isConnected)return;
+  const value=await rpc('st_subtitle_auto_policy_list');
+  session.check();
+  if(!body.isConnected)return;
+  renderAutoPolicy(value);
+  message(note);
+ }catch(error){
+  if(!body.isConnected||session.signal?.aborted)return;
+  if(actionStarted){
+   delete body.dataset.loaded;
+   message(acknowledged?'保存成功，但列表刷新失败。请重新展开确认。':'尚未确认保存结果，请重新展开核对。'+error.message);
+  }else message(error.message);
+ }finally{
+  delete body.dataset.saving;
+  buttons.forEach(b=>b.disabled=false);
+ }
 }

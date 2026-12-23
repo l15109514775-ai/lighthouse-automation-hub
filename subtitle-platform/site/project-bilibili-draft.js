@@ -6,12 +6,14 @@
  openTask = async function(id) {
   const ticket = ++generation;
   document.getElementById('oa-draft-panel')?.remove();
-  await previous(id);
-  if(ticket !== generation || currentTask?.id !== id || currentTask.kind !== 'publish') return;
+  const opened = await previous(id);
+  if(ticket !== generation || !opened?.active?.() || currentTask?.id !== id) return false;
+  if(currentTask.kind !== 'publish') return opened;
   const session = SessionFence.capture();
   const view = await rpc('st_draft_view',{p_task:id});
   session.check();
-  if(ticket !== generation || currentTask?.id !== id || !view.allowed) return;
+  if(ticket !== generation || !opened.active() || currentTask?.id !== id) return false;
+  if(!view.allowed) return opened;
   const panel = document.createElement('section');
   panel.id='oa-draft-panel'; panel.className='version';
   panel.innerHTML='<h3>B 站成品投稿</h3><p>目标账号：咕噜咕噜灯塔字幕组。上传后在这里查看服务器的投稿页截图。核对后点击发布，服务器才会正式投稿。</p><form><label>稿件标题<input name="title" maxlength="80" required></label><label>稿件简介<textarea name="description" maxlength="2000" required></textarea></label><label>投稿标签（最多 10 个，用逗号分隔）<input name="tags" placeholder="例如：龍巻ちせ，中文字幕"></label><label>自定义封面（可选，JPG 或 PNG）<input name="cover" type="file" accept="image/jpeg,image/png"></label><label>转载来源链接<input type="url" name="source" placeholder="https://" maxlength="1024" required></label><p>分区：娱乐　创作声明：内容为转载</p><label>成品视频（MP4，最多 1 GiB）<input name="video" type="file" accept=".mp4,video/mp4" required></label><button>上传并准备复核</button></form><p role="status"></p><ul></ul><button type="button" class="refresh">刷新投稿状态</button>';
@@ -38,6 +40,7 @@
       if(review.state==='review'&&mine&&block.isConnected){
        const publish=document.createElement('button');publish.type='button';publish.textContent='已核对截图，确认发布';block.append(publish);
        publish.onclick=()=>run(async()=>{
+        if(!opened.active()||publish.disabled||!block.isConnected||!$('#task-dialog').open)return;
         if(!confirm('确认将《'+item.title+'》正式投稿至咕噜咕噜灯塔字幕组？'))return;
         publish.disabled=true;
         try{await rpc('st_submission_review',{p_id:item.id,p_approve:review.revision});block.textContent=labels.approved;}
@@ -51,7 +54,7 @@
   render(view.items);
   panel.querySelector('.refresh').onclick=()=>run(async()=>render((await rpc('st_draft_view',{p_task:id})).items),'#dialog-message');
   form.onsubmit=async event=>{
-   event.preventDefault(); if(mediaBusy)return;
+   event.preventDefault(); if(mediaBusy||!opened.active()||!panel.isConnected||!$('#task-dialog').open)return;
    const file=form.elements.video.files[0], title=form.elements.title.value.trim();
    if(!file||!title)return;
    mediaBusy=true; const button=form.querySelector('button');button.disabled=true;
@@ -93,5 +96,6 @@
     render((await rpc('st_draft_view',{p_task:id})).items);
    }catch(e){status.textContent=e.message;}finally{mediaBusy=false;button.disabled=false;}
   };
+  return opened;
  };
 })();
