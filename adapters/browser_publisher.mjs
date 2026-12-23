@@ -35,6 +35,7 @@ const clean=s=>s.replace(/^\u200B/,'').trimEnd();
  let context,clicked=false,stage='launch';
 process.on('SIGTERM',()=>{context?.close().finally(()=>process.exit(0));});
 const sourcePattern=sourceMatcher(spec.source_url);
+let shadowTarget=null;
 async function findResult(page){
  const matches=page.locator('.dyn-card-opus__summary').filter({hasText:sourcePattern});
  const count=await matches.count();if(count===0)return null;
@@ -66,6 +67,7 @@ async function findResult(page){
   /\/bfs\/(new_dyn|album)\//.test(e.currentSrc)&&e.complete&&e.naturalWidth>200&&e.getBoundingClientRect().width>100),null,{timeout:30000});}
  catch{throw new Error('RESULT_MEDIA_NOT_LOADED');}
  const screenshot=path.join(attempt,'published.png');await detail.screenshot({path:screenshot,fullPage:false,timeout:15000});
+ shadowTarget={detail,url:u.href};
  return {version:'operator-browser-publication-observation-v1',observer:'server_browser_ui',
   observed_at:new Date().toISOString(),url:u.href,site_uid:spec.target_site_uid,account_name:spec.target_name,
   caption:spec.caption,observed_caption:clean(await summary.innerText()),artifact_sha256:spec.artifact_sha256,
@@ -239,6 +241,14 @@ try{
   while(Date.now()<until){evidence=await findResult(page);if(evidence)break;await page.waitForTimeout(1000);}
   if(!evidence)throw new Error('PUBLISH_RESULT_UNKNOWN');
   await write('result.json',{state:'published_visible',evidence});
+ }
+ // Shadow only, after the original result has been persisted. No page actions.
+ if(shadowTarget){
+  try{
+   const {observeReceiptCard}=await import('./receipt_card_shadow.mjs');
+   await observeReceiptCard({...shadowTarget,caption:spec.caption,sourcePattern,
+    uid:spec.target_site_uid,name:spec.target_name,file,sha256:spec.artifact_sha256,attempt});
+  }catch{console.warn('RECEIPT_SHADOW_UNAVAILABLE');}
  }
 }catch(e){
  const code=classifyPublisherError(e,stage);

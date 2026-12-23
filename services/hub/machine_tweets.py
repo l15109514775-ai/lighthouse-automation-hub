@@ -277,6 +277,8 @@ class MachineTweets:
                         current['source_id']!=job['source_id'] or json.loads(current['payload'])!=job['payload'] or
                         json.loads(current['result'])!=job['result']):
                     raise HubError('MACHINE_JOB_CHANGED')
+                from .x_edit_guard import require_unreserved_edit
+                require_unreserved_edit(db,job,'site_uid:'+site_uid)
                 db.execute('INSERT INTO publications VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                     (key,job_id,'bilibili','x',job['source_id'],'site_uid:'+site_uid,self.kind,'dispatching',None,None,now))
                 db.execute("UPDATE jobs SET state='publish_unknown',stage='machine_dispatch_reserved',error_code='MACHINE_RECONCILE_REQUIRED',updated_at=? WHERE job_id=?",(now,job_id))

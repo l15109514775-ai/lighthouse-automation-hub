@@ -111,6 +111,8 @@ class SupervisedWeb:
                 if (current['state'] != 'awaiting_review' or current['stage'] != 'human_reviewed_render_ready' or
                         current['updated_at'] != job['updated_at']):
                     raise HubError('SUPERVISED_JOB_CHANGED', review=True)
+                from .x_edit_guard import require_unreserved_edit
+                require_unreserved_edit(db,job,'site_uid:'+site_uid,confirmed_retry_key=key if retry else None)
                 now = time.time()
                 if retry:
                     db.execute("UPDATE publications SET state='dispatching',updated_at=? WHERE idempotency_key=?",(now,key))
