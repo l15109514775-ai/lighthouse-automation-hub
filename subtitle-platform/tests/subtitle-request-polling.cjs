@@ -220,3 +220,13 @@ test('logout during a transfer aborts it and does not leak a late upload message
  assert.equal(b.$('#subtitle-request-upload-status').textContent,'');
  assert.equal(b.calls.filter(x=>x.name==='st_subtitle_request_submit').length,0);
 });
+
+test('a pending request older than the automatic admission window never prompts a duplicate',()=>{
+ const b=boot();
+ b.context.r=sample();
+ b.context.r.created_at=new Date(100000000-23*3600000).toISOString();
+ assert.match(b.run('subtitleRequestHint(r)'),/23 小时/);
+ assert.match(b.run('subtitleRequestHint(r)'),/不要重复提交/);
+ b.context.r.source_cleaned_at='expired';
+ assert.match(b.run('subtitleRequestHint(r)'),/保留期已满/);
+});

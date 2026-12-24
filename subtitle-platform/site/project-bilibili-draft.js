@@ -23,7 +23,11 @@
   const mine=data.claims.some(c=>c.task_id===id && c.member_id===data.me.id);
   form.hidden=!mine || ['approved','archived'].includes(currentTask.state);
   if(!mine)status.textContent='请先认领此发布任务。';
+  const summary=document.createElement('p');
+  summary.className='muted';panel.querySelector('ul').before?.(summary);
   function render(items){
+   summary.textContent=typeof CloudJobTools==='undefined'?'':(CloudJobTools.queueNote?.(items,'draft')||'');
+   summary.hidden=!summary.textContent;
    panel.querySelector('ul').replaceChildren(...items.map(item=>{
     const li=document.createElement('li'); li.textContent=item.title+' · '+names[item.state];if(item.state==='saved'){
      const load=document.createElement('button');load.type='button';load.textContent='查看投稿页与发布状态';li.append(' ',load);

@@ -44,6 +44,8 @@ function showRequestSync(note=''){
 }
 function subtitleRequestHint(r){
  if(r.state==='pending'&&subtitleSourceExpired(r))return '原视频保留期已满，请撤回后重新上传申请。';
+ if(r.state==='pending'&&typeof r.created_at==='string'&&Date.parse(r.created_at)+23*3600000<=Date.now())
+  return '已超过自动审批的 23 小时时限。请组长核对原申请和素材授权，不要重复提交。';
  if(r.state==='approved'&&r.job_state==='queued')return '已进入服务器队列。请在云任务中核对进度，无需另行发送执行指令。';
  return CloudJobTools.requestHint(r);
 }

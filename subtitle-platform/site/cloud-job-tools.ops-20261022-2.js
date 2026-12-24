@@ -8,10 +8,62 @@
  const requests=v=>count(v)===null?'未上报':String(v)+'次';
  const time=v=>Number.isFinite(v)&&v>=0&&v<=1200.2?`${Math.floor(v/60)}:${(v%60).toFixed(2).padStart(5,'0')}`:null;
  const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v);
- function job(j,now=Date.now()){
+ // An updated_at stamp bounds the wait, but is not necessarily the
+ // original time of admission. Never infer an authoritative server-wide total.
+ function ageText(iso,now){
+  if(typeof iso!=='string'||!/(?:Z|[+-]\d\d:\d\d)$/.test(iso))return '';
+  const t=Date.parse(iso);
+  if(!Number.isFinite(t)||t<=0||t>now)return '';
+  const minutes=Math.floor((now-t)/60000);
+  if(!minutes)return '不足 1 分钟';
+  return [(minutes>=60?Math.floor(minutes/60)+' 小时':''),(minutes%60?minutes%60+' 分钟':'')].filter(Boolean).join(' ');
+ }
+ function queueNote(items,channel,now=Date.now()){
+  if(!Array.isArray(items)||!Number.isFinite(now))return '';
+  const subtitle=channel==='subtitle';
+  const waiting=items.filter(j=>j.state==='queued');
+  const check=items.filter(j=>['waiting_reconciliation','needs_check','unknown'].includes(j.state));
+  if(!waiting.length&&!check.length)return '';
+  const field=channel==='dynamic'?'created_at':'updated_at';
+  const oldest=rows=>{
+   const valid=rows.filter(r=>ageText(r[field],now));
+   if(valid.length!==rows.length)return '';
+   return ageText(valid.reduce((a,b)=>Date.parse(b[field])<Date.parse(a[field])?b:a)[field],now).trim();
+  };
+  const parts=[];
+  if(waiting.length){
+   const elapsed=oldest(waiting);
+   parts.push('排队 '+waiting.length+' 项'+(elapsed?'，最早一项已等 '+elapsed+'（按记录时间估算）':''));
+  }
+  if(check.length){
+   const elapsed=oldest(check);
+   parts.push('待核对 '+check.length+' 项'+(elapsed?'，最早一项'+(field==='created_at'?'创建于':'更新于')+elapsed+'前':''));
+  }
+  if(waiting.length){
+   const offset=subtitle?10000:0,period=14400000;
+   const time=(Math.floor((now-offset)/period)+1)*period+offset;
+   const display=new Date(time+28800000).toISOString().slice(5,19).replace('T',' ');
+   parts.push('下次计划检查 '+display+'（北京时间），已有任务可能延后领取');
+  }
+  return '当前列表 · '+parts.join('。')+'。';
+ }
+ function job(j,now=Date.now(),mode='manual'){
   const p=j.progress||{},o=p.operations_v1?.version===1?p.operations_v1:null;
   const states={uploading:['上传未完成','提交人','核对上传情况；当前流程不支持断点续传。'],queued:['待人工启动','组长','审批已完成。复制执行指令，在已发布的Codex Cloud环境新建任务并发送一次。'],running:['处理中','云端执行；组长跟进','可以关闭本机。遇到长时间无更新，请回原云对话核对，勿重复启动。'],waiting_configuration:['等待配置处理','组长','回原云对话检查配置、租约或素材授权。不得通过重复登记、重置额度来绕过问题。'],waiting_reconciliation:['请求结果待核对','组长','核对原云对话和供应商记录；结果不明时禁止自动重发识别或翻译请求。'],failed:['交付或处理失败','组长','核对原云对话。已有检查点不代表可以从新任务恢复，不要直接重新识别翻译。'],cancelled:['已取消','组长','不再执行；历史文件和记录不因此永久删除。'],succeeded:['AI初稿已交付','项目成员与审核人','下载ASS/SRT和质量报告，在字幕软件中听校并提交人工版本；AI交付不等于人工审核通过。']};
   let [label,who,next]=states[j.state]||['状态未识别','组长','刷新并核对原云对话，勿重复执行。'];
+  if(mode==='scheduled'&&j.state==='queued'){
+   label='排队等待领取';who='服务器';
+   next='执行器按计划检查队列，符合条件后自动领取。请勿重复创建或手动启动。';
+   const age=ageText(j.updated_at,now);
+   if(age)next+=' 距最近更新 '+age.trim()+'。';
+   const expires=Date.parse(j.source_expires_at);
+   if(Number.isFinite(expires)&&expires>now&&expires<=now+14400000){
+    next+=' 素材授权将在 4 小时内到期，请组长留意原申请。';
+   }
+   if(j.stage==='source_authorization_expired'||(Number.isFinite(expires)&&expires<=now)){
+    label='等待刷新素材授权';who='组长';
+   }
+  }
   if(j.state==='queued'&&Number.isFinite(Date.parse(j.source_expires_at))&&Date.parse(j.source_expires_at)<=now)next='素材授权已过期。组长在原申请刷新素材授权，沿用同一任务；刷新不会重新识别或重置额度。';
   if(j.state==='running'&&j.stage==='publish_result_needs_reconciliation'){label='交付结果待核对';who='组长';next='字幕处理已进入交付阶段。先核对网站是否已有结果，再由组长回原云对话按原租约仅补传已保存的交付包。';}
   if(j.state==='waiting_reconciliation'&&count(o?.request_states?.rejected)>0){label='接口拒绝，等待核对';next='服务商已明确拒绝至少一次请求，仍占已预留额度。组长核对原云对话、配置与账单；不自动重发，不重置历史次数。';}
@@ -94,6 +146,6 @@
   if(hash!==file.sha256)throw Error('报告SHA256校验失败');
   try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw).replace(/^\uFEFF/,''));}catch{throw Error('报告JSON格式无法识别');}
  }
- const api={job,recoveryCommand,requestHint,quality,usageLines,usageFile,jsonFile};
+ const api={queueNote,job,recoveryCommand,requestHint,quality,usageLines,usageFile,jsonFile};
  if(typeof module==='object'&&module.exports)module.exports=api;else root.CloudJobTools=Object.freeze(api);
 })(typeof window==='object'?window:globalThis);

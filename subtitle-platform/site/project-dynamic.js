@@ -19,7 +19,11 @@
   const form=el.querySelector('form'),status=el.querySelector('[role=status]'),preview=el.querySelector('.previews');
   let requestId=crypto.randomUUID(), images=[],revision=0,loading=false,sending=false;
   const button=form.querySelector('button');
+  const summary=document.createElement('p');
+  summary.className='muted';el.querySelector('ul').before?.(summary);
   function records(items){
+   summary.textContent=typeof CloudJobTools==='undefined'?'':(CloudJobTools.queueNote?.(items,'dynamic')||'');
+   summary.hidden=!summary.textContent;
    const labels={queued:'已排队',processing:'发布中',published:'已发布',blocked:'发送前已停止，请联系组长',unknown:'结果待核对，请勿重发'};
    el.querySelector('ul').replaceChildren(...items.map(p=>{
     const li=document.createElement('li');li.textContent=p.caption+' · '+labels[p.state];

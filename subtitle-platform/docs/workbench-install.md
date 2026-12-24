@@ -79,6 +79,16 @@ python -B tools/workbench_modules.py --through 082 --config config.local.json --
 
 首装失败时保留错误和文件摘要，若连接仍处在失败事务中先回滚该事务，然后只读核实目标库。若连接丢失导致提交结果不明，应先查实际表、函数、权限与迁移登记。不要自动重跑、清库或反向执行整包。已有环境升级请遵循各次迁移的暂停、备份、变更和回退要求。
 
+## 独立连接并发验收
+
+Linux 上可用非 root 用户运行下面的检查。测试需要系统已有 PostgreSQL 15 及以上版本的客户端和服务端工具，使用合成身份和本机临时目录。它不接收数据库地址，使用仅本机当前用户能够访问的 Unix 套接字，不监听 TCP。不要将合成表应用到托管数据库。
+
+~~~sh
+python3 -I -B tests/database/postgres_concurrency.py
+~~~
+
+两条业务连接争用真实事务锁，第三条连接确认阻塞关系。另测在撤权事务尚未结束时跳过已锁定的工作，确保不会领取该任务。测试失败时检查失败阶段，勿通过跳过用例或放宽权限继续发布。此测试不覆盖 CloudBase 网络网关、浏览器点击和外部平台审核。
+
 ## 维护发布清单
 
 在完整 Git 检出内，从工作台目录执行 `python -B tools/source_manifest.py`。它核对暂存区的 Git 对象。审阅新增文件后先暂存源码，再执行 `python -B tools/source_manifest.py --write`，复核清单差异后单独暂存清单。

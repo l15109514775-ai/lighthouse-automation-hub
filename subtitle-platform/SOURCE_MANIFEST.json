@@ -41,9 +41,9 @@
     {
       "path": "README.md",
       "component": "project",
-      "bytes": 3322,
-      "sha256": "5892938f15efaa97a39e8fc8f9dbdb87239317356bd9ba9ba2c7bad9b1f9a77e",
-      "git_blob_sha": "a2e47f5032bba4f38101d1417a6d16a794fe88fc"
+      "bytes": 4112,
+      "sha256": "d962f33b64a0ed93b6eeed3ea241ebd0ab900a9d7db9b83c4028c86cbc0865c9",
+      "git_blob_sha": "4b0ba7fd6518e6173bf627d684c2ad5fea3d3174"
     },
     {
       "path": "SECURITY.md",
@@ -727,9 +727,9 @@
     {
       "path": "docs/workbench-install.md",
       "component": "docs",
-      "bytes": 7422,
-      "sha256": "59d72c25a00a709ee392c6c0a78b236ef69f4e59e02bc7fd6f9cfdfef15c8392",
-      "git_blob_sha": "bc922f056e58bb698a1357149f8620c294d70330"
+      "bytes": 8194,
+      "sha256": "7e1bf178404f49d259445331208883f3709de36e4531d999693af685e827dc78",
+      "git_blob_sha": "57e3e02d08c2a5c1885a511237294ffdb93cc224"
     },
     {
       "path": "docs/从零搭建.html",
@@ -993,9 +993,9 @@
     {
       "path": "package.json",
       "component": "project",
-      "bytes": 1780,
-      "sha256": "93c2ccf23ba475101605eb25ff2568780fdad78fa61cb975f5ca0fcb1dcb7484",
-      "git_blob_sha": "9a52b0027baaedce41ef82aa00bcf9938c6205ec"
+      "bytes": 1800,
+      "sha256": "a6e8470cfd0f17abc2cdf3859ed3c1eb2c882010ab44f561da402008df015089",
+      "git_blob_sha": "3a33ad85e7571973fead0a85c60d7e07d989cf9c"
     },
     {
       "path": "requirements-test.txt",
@@ -1084,9 +1084,9 @@
     {
       "path": "site/cloud-job-tools.ops-20261022-2.js",
       "component": "site",
-      "bytes": 10616,
-      "sha256": "a53ef38847acabcd3def38553cdfa39a0d3a888239140c7fc4e1640d47a72170",
-      "git_blob_sha": "2ad0fc1c6b0848b3d100f0b0bee2a35db839b1de"
+      "bytes": 13255,
+      "sha256": "2d52d9b3a050f7b3f08dde3125a3c69256cb3c0a151524494b78fc826b855cd6",
+      "git_blob_sha": "68123a6b2fd785dd0854d0840404eac2cb720d7f"
     },
     {
       "path": "site/cloud-jobs.css",
@@ -1098,9 +1098,9 @@
     {
       "path": "site/cloud-jobs.workers-20261106-1.js",
       "component": "site",
-      "bytes": 25806,
-      "sha256": "63a27e008dafaa1be177d3129a51e05e50424cd8aa371bdf10fa6126d13631a8",
-      "git_blob_sha": "da08460477e895119bf5410cfdb3123aedbb3741"
+      "bytes": 25993,
+      "sha256": "c5c6f1f1f04b4f45031e262e3f66d175e111bf7ea5bad5040514ba434ced37c8",
+      "git_blob_sha": "2dcffbd53e7d41d6335e9e5900e94fab28165a26"
     },
     {
       "path": "site/cloud-launch.prod-20261022-1.js",
@@ -1147,9 +1147,9 @@
     {
       "path": "site/index.html",
       "component": "site",
-      "bytes": 22315,
-      "sha256": "6635e79884758b2c9869644580429976bcd70233f2acd0f81424947e87b702b5",
-      "git_blob_sha": "612f1983917c821e439061507e3a487cceceb0d9"
+      "bytes": 22328,
+      "sha256": "8d8b37d079e54be4d60f6c196c61d257ae5f2ecd3d951e7098bb521c6470fffb",
+      "git_blob_sha": "3f76d0cb46d24275fc46b9f07d8d201b4ae2735c"
     },
     {
       "path": "site/media-app.js",
@@ -1217,16 +1217,16 @@
     {
       "path": "site/project-bilibili-draft.js",
       "component": "site",
-      "bytes": 8611,
-      "sha256": "ff96dbe7a5ccc5e6edf60050860370c661b76767cf03dd4c101347a37e53efd8",
-      "git_blob_sha": "a447c449c2ddee0e3307d487743bf28a4877fb1b"
+      "bytes": 8878,
+      "sha256": "74f6a5fbf6929c927713804e6474b6dfc2c8a9a8352e457eac85289d01135287",
+      "git_blob_sha": "488621a9a26aba9f1accbdff64c3aa2c9a730225"
     },
     {
       "path": "site/project-dynamic.js",
       "component": "site",
-      "bytes": 4889,
-      "sha256": "3878b2cb1a5c414a2370cd027447c517efc378d7901617d49351ebcf39f08ed5",
-      "git_blob_sha": "341a0227e0913899a65a2fd83c453d5526e5a45a"
+      "bytes": 5155,
+      "sha256": "a577ebb8430d48c675cb37262ad4ced27a964a2532451f12787329adf8dd94ed",
+      "git_blob_sha": "0a5efb8416233e71f16916d5dfa22b10686405a0"
     },
     {
       "path": "site/project-workflow.css",
@@ -1301,9 +1301,9 @@
     {
       "path": "site/subtitle-requests.allowlists.js",
       "component": "site",
-      "bytes": 31367,
-      "sha256": "8a1a5ccc905b3d917fe893dc9e7993a403e8b5fd588c76a2e6a597b144002c8b",
-      "git_blob_sha": "6c17d0d7899dbb17d646a3ef4d263702d73c9bab"
+      "bytes": 31592,
+      "sha256": "a8ce90c918eaeae7262f23cbbd114e07baf6649233f2845630016d80a12ecdb4",
+      "git_blob_sha": "7e6e6cab7803c62ea28c9ad3bac224809bfe6b84"
     },
     {
       "path": "site/subtitle-requests.auto-20261106-1.js",
@@ -1465,6 +1465,20 @@
       "bytes": 13397,
       "sha256": "a8549b1073310e9781db7aa4890a828a85300c2704dc3553c57e0391b42dac44",
       "git_blob_sha": "87f606cabd1425e405bd213a4cd0ba0eb33247ee"
+    },
+    {
+      "path": "tests/database/postgres_concurrency.py",
+      "component": "tests",
+      "bytes": 12733,
+      "sha256": "dce778d0298c8a206d92d4d9c46bc0380d4610b3ce6d06078605ef480b1a70e4",
+      "git_blob_sha": "4dd560c893793007ae0a0d6eb5a023928189e945"
+    },
+    {
+      "path": "tests/database/postgres_fixture.sql",
+      "component": "tests",
+      "bytes": 3934,
+      "sha256": "ae044fbb3388f92d4080a1ea810b24cc496a4d6260ad54b90e629d4b5e07d50e",
+      "git_blob_sha": "a9863e11a8227790348a8965bc11aed6da6c4910"
     },
     {
       "path": "tests/database/project-claims.mjs",
@@ -1733,6 +1747,13 @@
       "git_blob_sha": "6f441e9c53606d581f93ea22591142a3bb7ac67d"
     },
     {
+      "path": "tests/queue-age.cjs",
+      "component": "tests",
+      "bytes": 2426,
+      "sha256": "fb49b3463a6ceab71c583b32e10d2ec757e5e4179b5e13728f0ba023b2c44de4",
+      "git_blob_sha": "a574cc7949c8b26b60d9b675fa4e2f565a694d27"
+    },
+    {
       "path": "tests/registration.cjs",
       "component": "tests",
       "bytes": 4510,
@@ -1749,9 +1770,9 @@
     {
       "path": "tests/subtitle-request-polling.cjs",
       "component": "tests",
-      "bytes": 12461,
-      "sha256": "2e9b393f649cd52db918bd346421672914d3a053c19529b064c0b2b294460b5e",
-      "git_blob_sha": "817a14dd10d9afb34913928a137b4cbb254b7b33"
+      "bytes": 12912,
+      "sha256": "4508ceae0fa28ed5beff0df1a0eeea7f21a2563d50dcdedd124e18b3f1dfb0ea",
+      "git_blob_sha": "6064b3085594f9b08510d0ad8ed2200325f87a32"
     },
     {
       "path": "tests/task-window.cjs",

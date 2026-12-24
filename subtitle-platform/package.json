@@ -9,7 +9,7 @@
     "test:ui": "node --test tests/ported/credits/site.cjs tests/ported/identities/site.cjs tests/ported/password-reset/reset.cjs tests/ported/priority/site.cjs tests/ported/requests/site.cjs && node --test tests/registration.cjs",
     "test": "npm run test:database && npm run test:ui && npm run test:workbench && npm run test:panels",
     "test:workbench": "node tests/database/oa-attempt-lookup.mjs && node tests/database/approval-policy.mjs && node tests/database/subtitle-retention-guard.mjs && node tests/database/publication-receipts.mjs && node tests/database/subtitle-queue.mjs && node tests/database/project-claims.mjs && node tests/database/oa-empty-claim.mjs && node tests/database/qq-job-scope.mjs && node tests/database/oa-retention-busy.mjs && node tests/database/board-review-visibility.mjs && node tests/database/legacy-compat.mjs && node tests/database/submit-once.mjs && node tests/database/oa-publish-guard.mjs && node tests/database/board-paging.mjs && node tests/database/oa-submission-receipts.mjs && node tests/database/oa-revoked-attempts.mjs && node tests/database/workbench-install.mjs --through 082",
-    "test:panels": "node --test tests/board-paging.cjs tests/oa-result.cjs tests/submit-once.cjs tests/task-window.cjs tests/approval-policy.cjs tests/subtitle-request-polling.cjs tests/media-stream.cjs"
+    "test:panels": "node --test tests/queue-age.cjs tests/board-paging.cjs tests/oa-result.cjs tests/submit-once.cjs tests/task-window.cjs tests/approval-policy.cjs tests/subtitle-request-polling.cjs tests/media-stream.cjs"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.5.10"

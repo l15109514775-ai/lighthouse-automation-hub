@@ -56,12 +56,12 @@ async function loadCloud(){
 }
 
 function renderCloudJob(j){
- const info=CloudJobTools.job(j);
+ const info=CloudJobTools.job(j,Date.now(),'scheduled');
  return `<article class="version"><header><b>${esc(j.project_title)}</b><span class="badge">${esc(info.label)}</span></header>
- <p>${esc(j.state==='succeeded'?'字幕与报告已回传，等待人工听校':cloudStages[j.stage]||'当前阶段未提供')}</p><div class="cloud-next"><b>下一步 · ${esc(info.who)}</b><p>${esc(info.next)}</p>${info.stale?'<p class="cloud-stale">超过3分钟没有状态更新，当前信息可能已过期，不能据此确认云端仍在运行；请组长核对原对话，勿重复启动。</p>':''}</div>
+ <p>${esc(j.state==='succeeded'?'字幕与报告已回传，等待人工听校':j.state==='queued'?info.label:cloudStages[j.stage]||'当前阶段未提供')}</p><div class="cloud-next"><b>下一步 · ${esc(info.who)}</b><p>${esc(info.next)}</p>${info.stale?'<p class="cloud-stale">超过3分钟没有状态更新，当前信息可能已过期，不能据此确认云端仍在运行；请组长核对原对话，勿重复启动。</p>':''}</div>
  <p class="muted">${esc(j.file_name)} · ${esc(MediaFiles.bytes(j.byte_size))} · 批准上限：${esc(j.max_video_seconds)}秒 / 文字${esc(j.max_text_requests)}次 / 千问${esc(j.max_secondary_requests)}次</p>
  <p>${esc(info.reserved)}</p><details class="cloud-evidence"><summary>已完成步骤、文件保留与用量依据</summary><p>${esc(info.retained)}</p><p>${esc(info.preservation)}</p>${CloudJobTools.usageLines(info.usage).map(line=>'<p>'+esc(line)+'</p>').join('')}<p class="muted">未接入最终账单核验，不计算或展示“实际费用”；请以供应商账单为准。预留次数不会因刷新或新建对话自动归零。</p></details>
- <small>任务 ${esc(j.id)} · 更新于 ${esc(new Date(j.updated_at).toLocaleString('zh-CN'))}</small><div class="toolbar">${data?.me.owner&&j.state==='queued'?'<button type="button" data-cloud-instructions="'+esc(j.id)+'">复制云端执行指令</button>':''}${info.canPublishOnly&&data?.me.owner?'<button type="button" data-cloud-publish-only="'+esc(j.id)+'">复制仅补传指令</button>':''}${j.state==='succeeded'?'<button type="button" data-cloud-report="'+esc(j.id)+'">查看质量与用量报告</button><button type="button" data-cloud-files="'+esc(j.id)+'">下载字幕与报告</button>':''}${data?.me.owner&&['succeeded','failed','cancelled'].includes(j.state)?'<button type="button" data-cloud-delete="'+esc(j.id)+'">移入回收站</button>':''}${data?.me.owner&&!['succeeded','cancelled'].includes(j.state)?'<button type="button" data-cloud-cancel="'+esc(j.id)+'">取消此云任务</button>':''}</div><div id="cloud-report-${esc(j.id)}" class="cloud-report">${cloudReportViews.get(j.id)||''}</div><div id="cloud-files-${esc(j.id)}"></div></article>`;
+ <small>任务 ${esc(j.id)} · 更新于 ${esc(new Date(j.updated_at).toLocaleString('zh-CN'))}</small><div class="toolbar">${data?.me.owner&&j.state==='queued'?'<button type="button" data-cloud-instructions="'+esc(j.id)+'">复制备用执行指令</button>':''}${info.canPublishOnly&&data?.me.owner?'<button type="button" data-cloud-publish-only="'+esc(j.id)+'">复制仅补传指令</button>':''}${j.state==='succeeded'?'<button type="button" data-cloud-report="'+esc(j.id)+'">查看质量与用量报告</button><button type="button" data-cloud-files="'+esc(j.id)+'">下载字幕与报告</button>':''}${data?.me.owner&&['succeeded','failed','cancelled'].includes(j.state)?'<button type="button" data-cloud-delete="'+esc(j.id)+'">移入回收站</button>':''}${data?.me.owner&&!['succeeded','cancelled'].includes(j.state)?'<button type="button" data-cloud-cancel="'+esc(j.id)+'">取消此云任务</button>':''}</div><div id="cloud-report-${esc(j.id)}" class="cloud-report">${cloudReportViews.get(j.id)||''}</div><div id="cloud-files-${esc(j.id)}"></div></article>`;
 }
 function bindCloudReports(){
  document.querySelectorAll('[data-cloud-publish-only]').forEach(button=>button.onclick=()=>run(async()=>{
@@ -94,7 +94,9 @@ function renderCloud(){
  $('#cloud-worker-trash-title').textContent='已删除身份（'+(cloudState.deleted_workers||[]).length+'）';
  $('#cloud-deleted-workers').innerHTML=(cloudState.deleted_workers||[]).map(w=>`<article class="cloud-worker-item"><p><b>${esc(w.label)}</b> · ${esc(w.id.slice(0,8))} · 已撤销</p><button type="button" data-restore-worker="${esc(w.id)}">恢复记录</button></article>`).join('')||empty('暂无已删除身份。');
  for(const action of ['rename','delete','restore'])document.querySelectorAll('[data-'+action+'-worker]').forEach(b=>b.onclick=()=>openCloudWorkerAction(b.dataset[action+'Worker'],action));
- $('#cloud-job-list').innerHTML=cloudState.jobs.map(renderCloudJob).join('')||empty('尚无云端字幕任务。');
+ const queueNote=CloudJobTools.queueNote?.(cloudState.jobs,'subtitle');
+ $('#cloud-job-list').innerHTML=(queueNote?'<p class="muted">'+esc(queueNote)+'</p>':'')+
+  (cloudState.jobs.map(renderCloudJob).join('')||empty('尚无云端字幕任务。'));
  let jobTrash=document.getElementById('cloud-job-trash');
  if(!jobTrash){jobTrash=document.createElement('details');jobTrash.id='cloud-job-trash';jobTrash.innerHTML='<summary>已删除交付</summary><div id="cloud-deleted-job-list"></div>';document.getElementById('cloud-job-list').after(jobTrash);}
  const deletedJobs=cloudState.deleted_jobs||[];
