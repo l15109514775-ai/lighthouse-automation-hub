@@ -1,0 +1,31 @@
+[Unit]
+Description=Follow the existing subtitle poller journal
+After=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=4
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/lighthouse-oa-send/delivery.py --follow
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/run/lighthouse-oa-send.lock
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+CapabilityBoundingSet=
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+MemoryMax=112M
+TasksMax=12
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=60
+[Install]
+WantedBy=multi-user.target

@@ -324,6 +324,8 @@ def backup_headroom(path, now):
 
 
 OA_HEALTH_PATH = Path('/var/lib/lighthouse-oa-health/shanghai.json')
+OA_STATES = ('sleeping','due','failed','repeated_failure','overdue','inactive',
+             'no_sample','no_evidence','sample_stale','unverified')
 
 
 def _oa_unique(items):
@@ -363,6 +365,49 @@ def _oa_document(path):
     return json.loads(raw, object_pairs_hook=_oa_unique)
 
 
+def _oa_event_history(doc, at):
+    """A last event can outlive the live sample. It is never a new observation."""
+    if doc.get('transport') != 'oa-event-v1' or not isinstance(doc.get('checks'), dict):
+        return {}
+    history = {}
+    for name, period, offset in (('subtitle', 14400, 10), ('cleanup', 43200, 60)):
+        item = doc['checks'].get(name)
+        if (not isinstance(item, dict) or type(item.get('period_seconds')) is not int
+                or item.get('state') not in OA_STATES or type(item.get('failed_slots')) is not int
+                or not 0 <= item['failed_slots'] <= 2048
+                or item['period_seconds'] != period or 'last_observed_at' not in item
+                or 'last_failure_at' not in item):
+            continue
+        sampled = item.get('sampled_at')
+        positive, negative = item['last_observed_at'], item['last_failure_at']
+        if (type(sampled) is not int or not 0 < sampled <= at
+                or any(type(t) is not int or not 0 < t <= sampled for t in (positive, negative) if t is not None)):
+            continue
+        good, bad = positive or 0, negative or 0
+        latest = max(good, bad)
+        lane = {'sampled_at':sampled, 'last_observed_at':positive, 'last_failure_at':negative}
+        if name == 'cleanup' and 'last_pass' in item:
+            result = item['last_pass']
+            if not isinstance(result, dict) or result.keys() != {'at','retention','objects'}:
+                continue
+            stamp, pair = result['at'], (result['retention'], result['objects'])
+            if type(stamp) is not int or not 0 < stamp <= sampled:
+                continue
+            if not (pair == ('ok','verified') and stamp == good > bad
+                    or pair in (('failed','not_started'), ('not_started','not_started'), ('ok','failed'))
+                    and stamp == bad >= good
+                    or pair[0] == 'ok' and pair[1] in ('deadline','batch_limit','unconfirmed','blocked','deferred')
+                    and stamp >= good and stamp > bad):
+                continue
+            lane['last_pass'] = {'at':stamp, 'retention':pair[0], 'objects':pair[1]}
+            latest = stamp
+        if latest:
+            shift = 8*3600 - offset
+            lane.update(period_seconds=period, next_expected_at=((latest+shift)//period + 1)*period - shift)
+            history[name] = lane
+    return {'history':{'transport':'oa-event-v1', 'clock':at, **history}} if history else {}
+
+
 def oa_health(now):
     """Optional summary, separate from the local database and worker health."""
     try:
@@ -374,14 +419,13 @@ def oa_health(now):
                 or doc.get('code') not in (None, 'OA_JOURNAL_UNAVAILABLE')
                 or type(at) is not int or not 0 < at <= now):
             raise ValueError()
+        history = _oa_event_history(doc, at)
         if now - at > 900:
-            return {'availability':'stale','as_of':at}
+            return {'availability':'stale','as_of':at, **history}
         checks = {}
         for name, period in (('subtitle', 14400), ('cleanup', 43200)):
             item = doc['checks'][name]
-            if (type(item['period_seconds']) is not int or item['period_seconds'] != period or item['state'] not in (
-                    'sleeping','due','failed','repeated_failure','overdue','inactive',
-                    'no_sample','no_evidence','sample_stale','unverified')
+            if (type(item['period_seconds']) is not int or item['period_seconds'] != period or item['state'] not in OA_STATES
                     or type(item['failed_slots']) is not int or not 0 <= item['failed_slots'] <= 2048):
                 raise ValueError()
             lane = {'state':item['state'], 'failed_slots':item['failed_slots']}
@@ -393,7 +437,7 @@ def oa_health(now):
                     raise ValueError()
                 lane[field] = timestamp
             checks[name] = lane
-        return {'availability':'current', 'as_of':at, 'checks':checks}
+        return {'availability':'current', 'as_of':at, 'checks':checks, **history}
     except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError, RuntimeError):
         return {'availability':'unavailable'}
 

@@ -47,7 +47,7 @@ EOF
 
 ## Dot 只读交接
 
-仓库内的东京采集器支持一个可选的本机交接文件 `/var/lib/lighthouse-oa-health/shanghai.json`。文件内容为上述上海程序输出的单份 `oa-health-v1` JSON。此变更未启用定时器、传输或新的工具；也没有通过 MCP 传入路径或命令的入口。线上是否实际接通以文件和实测快照为准。
+仓库内的东京采集器支持一个可选的本机交接文件 `/var/lib/lighthouse-oa-health/shanghai.json`。文件内容为上述上海程序输出的单份 `oa-health-v1` JSON。安装读取端不会启用传输。只有在单独授权并安装下述事件投递组件后，上海才会自动投递摘要。MCP 不接受用户传入的路径、命令和目的地址。
 
 1. 上海侧保留原始采集时间、通道结果和各自的观察时间。文件结构包含 `version`、`as_of`、`read_only` 和 `checks.subtitle`、`checks.cleanup`。每个通道传入 `state`、`period_seconds`、`sampled_at`、`last_observed_at`、`last_failure_at` 与 `failed_slots`。采集器只提取这份白名单中的固定枚举、有限数字和空值，不接受原始错误、任务内容和凭据作为输出。可重算的结论以查询时的时间为准。
 2. 若已有获准的受信交接链路，可由独立运维程序在东京专用目录原子替换该文件。目录建议 root 管理，模式 0750，所有祖先均须归 root 所有且不可被组或其他用户写入。文件须为 root 所有的单链接普通文件，模式 0400、0440、0600 或 0640，上限 16 KiB。采集账号只需读取受控副本。MCP 进程仅访问原有脱敏快照，不能访问交接文件。没有传输授权时保持未接入，不能开放公网接口或给业务容器新增挂载权限。
@@ -81,6 +81,20 @@ EOF
 | `stale`、`unknown` | 已结束记录早于本轮整点或运行记录已满 4 小时为过期。缺失、无权限、格式错误或时间矛盾为未知。均不生成新故障或确认恢复 |
 
 异常、待核实和超时观察项以 `scope=oa_tokyo`、`dedup_key=oa_tokyo:<lane>` 独立列出。既有订阅方可按键去重。缺少东京证据不影响上海通道、任务和备份。只核对授权、进程和原任务回执，禁止据此重跑或重投。离线复测可运行 `python -B -m pytest -q tests/test_oa_tokyo_observer.py`，完整目录和权限检查需要 Linux。
+
+## 可选的单向状态投递
+
+只部署在有明确授权的两台服务器上。[投递程序](../scripts/ops/oa_event_handoff.py) 和 [systemd 单元](../scripts/ops/oa-handoff/) 不包含任何站点地址、可直接登录的身份或私钥。接入不要求修改 QQ 插件、字幕轮询周期、业务数据库、MCP 工具权限或防火墙入站端口。
+
+1. 先保存读取端版本与关键文件。东京保留当前运维登录，在独立的锁定系统身份 `oa-summary` 上使用此程序作专用登录 shell。将程序装到 `/usr/local/lib/lighthouse-oa-handoff/gate`，root 拥有且不可由接收身份写入。家目录和公钥配置目录同样由 root 管理。仅绑定上海新建的专用公钥，使用 [OpenSSH 单密钥限制](https://man.openbsd.org/sshd.8#AUTHORIZED_KEYS_FILE_FORMAT) 限定上海源地址、禁止交互终端和转发、强制执行固定操作 `deliver-oa-health-v1`。不要给此身份 sudo、通用命令解释器、其他登录方式或数据库权限。
+2. 东京的 `lighthouse-oa-ingest.socket` 只监听本机 Unix 套接字，配套 `lighthouse-oa-ingest@.service` 会检查对端 UID 和完整数据结构。准备 root 所有、模式 0750 的 `/var/lib/lighthouse-oa-health`。受限验证服务在独立网络命名空间内，只能更新目录中的固定摘要，文件模式 0600。业务程序和网关都没有写入权。
+3. 上海保留已有摘要工具，投递脚本路径为 `/usr/local/lib/lighthouse-oa-send/delivery.py`。专用的 `/etc/lighthouse-oa-send` 由 root 拥有，模式 0700。目标 IPv4、经原运维通道核对的公开主机指纹对应条目、现场生成的专用客户端密钥分别由 `target`、`known_hosts`、`sender` 提供。只把公钥传给目标主机。客户端使用[严格主机密钥验证](https://man.openbsd.org/ssh_config.5#StrictHostKeyChecking)，不使用登录代理、交互密码或其他身份。
+4. 上海配置 `lighthouse-oa-send.conf` 的 tmpfiles 锁。先用已有的真实状态执行一次只读交接，核对成功回执与源事件时间，再启用 `lighthouse-oa-journal-evidence.service` 以及 `lighthouse-oa-cleanup-evidence.path` 与配套 service。前者等待本机字幕程序日志中的周期、抓取结束或失败，后者使用 [PathChanged](https://www.freedesktop.org/software/systemd/man/latest/systemd.path.html) 观察清理结果文件。没有新轮询任务，不发送日志原文。每次只发送固定枚举、时间和失败窗口数，最大 2048 字节。单次投递失败写固定错误码，不主动补发业务或无限重试。期间发生的丢失事件未必能从后续摘要中重建。
+5. 交接完成后只读查询 `get_system_status` 和 `list_failures`。样本到 900 秒为止可作为当前采样，之后 `availability=stale`。独立的 `oa_health.history` 在有合法历史内容时保留各通道上次成功、失败、计划时间和最近清理阶段。历史时刻不可当成当前健康或恢复。业务周期以服务器自己的时钟为准。没有清理新证据时不得用字幕成功证明清理成功。
+
+### 取消接入
+
+先停用上海日志观察和清理文件观察，等待在途投递结束。再停用东京本机接收 socket，按授权撤销该专用公钥。不要撤销原运维或素材中转身份。保留证据文件，待用户决定保留期。退回展示模块先还原采集器，确认旧字段已经在下一份快照正常出现，再还原独立 MCP、隧道和运维网关的单文件挂载。不为测试手动运行清理。
 
 ## 只通知的运维事件
 

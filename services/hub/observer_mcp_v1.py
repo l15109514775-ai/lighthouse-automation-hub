@@ -333,6 +333,58 @@ class OASource(PublicModel):
     availability: Literal['current','stale','unavailable']
     as_of: Count | None = None
     checks: OAChecks | None = None
+    history: dict | None = None
+
+    @field_validator('history', mode='before')
+    @classmethod
+    def optional_history(cls, value, info):
+        return cls.checked_history(value, info.data)
+
+    @staticmethod
+    def checked_history(value, source):
+        # The collector and MCP run separately. Revalidate the bounded event
+        # projection without letting a bad optional field suppress live alerts.
+        at = source.get('as_of')
+        if (source.get('availability') not in ('current','stale') or not at
+                or not isinstance(value, dict) or value.get('transport') != 'oa-event-v1'
+                or type(value.get('clock')) is not int or value['clock'] != at):
+            return None
+        history = {}
+        for name, period, offset in (('subtitle', 14400, 10), ('cleanup', 43200, 60)):
+            item = value.get(name)
+            if (not isinstance(item, dict) or type(item.get('period_seconds')) is not int
+                    or item['period_seconds'] != period or 'last_observed_at' not in item
+                    or 'last_failure_at' not in item):
+                continue
+            sampled = item.get('sampled_at')
+            positive, negative = item['last_observed_at'], item['last_failure_at']
+            if (type(sampled) is not int or not 0 < sampled <= at
+                    or any(type(t) is not int or not 0 < t <= sampled for t in (positive, negative) if t is not None)):
+                continue
+            good, bad = positive or 0, negative or 0
+            latest = max(good, bad)
+            lane = {'sampled_at':sampled, 'last_observed_at':positive, 'last_failure_at':negative}
+            if name == 'cleanup' and 'last_pass' in item:
+                result = item['last_pass']
+                if not isinstance(result, dict) or result.keys() != {'at','retention','objects'}:
+                    continue
+                stamp, pair = result['at'], (result['retention'], result['objects'])
+                if type(stamp) is not int or not 0 < stamp <= sampled:
+                    continue
+                if not (pair == ('ok','verified') and stamp == good > bad
+                        or pair in (('failed','not_started'), ('not_started','not_started'), ('ok','failed'))
+                        and stamp == bad >= good
+                        or pair[0] == 'ok' and pair[1] in ('deadline','batch_limit','unconfirmed','blocked','deferred')
+                        and stamp >= good and stamp > bad):
+                    continue
+                lane['last_pass'] = {'at':stamp, 'retention':pair[0], 'objects':pair[1]}
+                latest = stamp
+            shift = 8*3600 - offset
+            due = ((latest+shift)//period + 1)*period - shift
+            if latest and type(item.get('next_expected_at')) is int and item['next_expected_at'] == due:
+                lane.update(period_seconds=period, next_expected_at=due)
+                history[name] = lane
+        return {'transport':'oa-event-v1', 'clock':at, **history} if history else None
 
 
 def _oa_check(item, now, at, name):
@@ -377,6 +429,9 @@ def oa_view(source, now, generated_at):
     if not at or at > generated_at or at > now + 5:
         return {**empty,'availability':'unavailable'}
     base = {**empty,'as_of':at,'age_seconds':max(0,int(now-at))}
+    history = OASource.checked_history(source.get('history'), source)
+    if history:
+        base['history'] = history
     if source['availability'] == 'stale' or now - at > 900:
         return {**base,'availability':'stale'}
     if source['availability'] != 'current' or not source['checks']:
@@ -884,6 +939,7 @@ def create_server(snapshot_path=None):
     server = FastMCP('Lighthouse Status', log_level='WARNING', instructions=(
         'Read-only server snapshots, not live platform queries. Report availability and snapshot age. '
         'Report Shanghai oa_health separately. Missing or stale OA samples are not evidence of recovery. '
+        'oa_health.history contains past events only. Its scheduled times may already have passed. '
         'Report oa_tokyo channels independently. A successful poll cannot settle earlier tasks. Never resubmit. '
         'A polling cycle cannot prove delivery, cleanup of an object or publication. '
         'Read incidents across RSS candidates, replay FIFO, jobs, acquisition, backup and infrastructure even when failures is empty. '

@@ -1,0 +1,25 @@
+[Unit]
+Description=Validate a single private workbench status message
+[Service]
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/lighthouse-oa-handoff/gate --accept-local
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/lighthouse-oa-health
+ProtectHome=true
+PrivateNetwork=true
+PrivateDevices=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+MemoryMax=64M
+TasksMax=4
+RuntimeMaxSec=18

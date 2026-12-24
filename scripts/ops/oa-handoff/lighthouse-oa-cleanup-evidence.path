@@ -1,0 +1,7 @@
+[Unit]
+Description=Observe the existing cleanup result without running a cleanup
+[Path]
+PathChanged=/opt/subtitlebot/data/subtitle_cleanup_last_result.json
+Unit=lighthouse-oa-cleanup-evidence.service
+[Install]
+WantedBy=multi-user.target

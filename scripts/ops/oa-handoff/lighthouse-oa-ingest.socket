@@ -1,0 +1,12 @@
+[Unit]
+Description=Limited local workbench status handoff
+[Socket]
+ListenStream=/run/lighthouse-oa-ingest.sock
+SocketUser=root
+SocketGroup=oa-summary
+SocketMode=0660
+Accept=yes
+MaxConnections=3
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

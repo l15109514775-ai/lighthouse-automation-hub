@@ -1,0 +1,28 @@
+[Unit]
+Description=Deliver existing workbench state after a cleanup marker change
+After=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=4
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/lighthouse-oa-send/delivery.py --push
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/run/lighthouse-oa-send.lock
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+CapabilityBoundingSet=
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+MemoryMax=112M
+TasksMax=12
+TimeoutStopSec=10
+TimeoutStartSec=60
